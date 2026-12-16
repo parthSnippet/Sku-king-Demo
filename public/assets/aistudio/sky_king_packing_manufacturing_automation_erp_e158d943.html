@@ -1,0 +1,1829 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sky King Packing — Manufacturing Automation ERP</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            brand: {
+              50: '#eff6ff',
+              100: '#dbeafe',
+              600: '#1d4ed8',
+              700: '#1e40af',
+              800: '#1e3a8a',
+              900: '#172554',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-slate-100 text-slate-900">
+
+  <!-- Toast / Status Banner Container (No alert/confirm used anywhere) -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none"></div>
+
+  <!-- Top Navigation Header -->
+  <header class="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30">
+    <div class="max-w-[1600px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <!-- Brand & Plant Info -->
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-amber-500 text-slate-950 font-extrabold flex items-center justify-center shadow-sm text-base shrink-0">
+          SKP
+        </div>
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">Sky King Packing</h1>
+            <span class="text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              ERP v4.2 • AUTO-MES
+            </span>
+          </div>
+          <p class="text-xs text-slate-400">
+            Client: <span class="text-slate-200 font-medium">Parth Javiya</span> • Shapar, Rajkot, Gujarat • <span class="font-mono text-slate-300">+91 7600738033</span>
+          </p>
+        </div>
+      </div>
+
+      <!-- Right Controls: FY Selector, Live Clock, Quick Action -->
+      <div class="flex items-center gap-2 sm:gap-3 flex-wrap">
+        <div class="flex items-center gap-1.5 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs">
+          <span class="text-slate-400 hidden sm:inline">FY:</span>
+          <select id="global-fy-select" class="bg-transparent text-white font-semibold focus:outline-none cursor-pointer">
+            <option value="FY 2026-27" class="bg-slate-900" selected>FY 2026-27</option>
+            <option value="FY 2025-26" class="bg-slate-900">FY 2025-26</option>
+            <option value="FY 2024-25" class="bg-slate-900">FY 2024-25</option>
+          </select>
+        </div>
+
+        <div class="hidden md:flex items-center gap-2 bg-emerald-950/70 border border-emerald-700/40 text-emerald-300 rounded-lg px-3 py-1.5 text-xs font-mono">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          <span>SHAPAR PLANT LIVE</span>
+        </div>
+
+        <button onclick="openNewWorkOrderModal()" class="bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-950 font-semibold text-xs sm:text-sm px-3.5 py-2 rounded-lg transition shadow-sm flex items-center gap-1.5 cursor-pointer">
+          <span>+ New Work Order</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Module Navigation Tabs -->
+    <nav class="bg-slate-950/70 border-t border-slate-800/80 overflow-x-auto">
+      <div class="max-w-[1600px] mx-auto px-4 sm:px-6 flex items-center gap-1 sm:gap-2 py-1.5 text-xs sm:text-sm whitespace-nowrap">
+        <button data-tab="dashboard" onclick="switchTab('dashboard')" class="nav-tab px-3.5 py-2 rounded-lg font-medium transition cursor-pointer bg-blue-600 text-white">
+          1. Live Production Control
+        </button>
+        <button data-tab="mes" onclick="switchTab('mes')" class="nav-tab px-3.5 py-2 rounded-lg font-medium transition cursor-pointer text-slate-300 hover:bg-slate-800 hover:text-white">
+          2. MRP, Work Orders & 10-Stage MES
+        </button>
+        <button data-tab="materials" onclick="switchTab('materials')" class="nav-tab px-3.5 py-2 rounded-lg font-medium transition cursor-pointer text-slate-300 hover:bg-slate-800 hover:text-white">
+          3. Material Consumption & Wastage
+        </button>
+        <button data-tab="machines-costing" onclick="switchTab('machines-costing')" class="nav-tab px-3.5 py-2 rounded-lg font-medium transition cursor-pointer text-slate-300 hover:bg-slate-800 hover:text-white">
+          4. Machines, Costing & FY Analytics
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- ===================================================================== -->
+    <!-- TAB 1: LIVE PRODUCTION CONTROL DASHBOARD                            -->
+    <!-- ===================================================================== -->
+    <section id="tab-dashboard" class="tab-content space-y-6">
+      <!-- Filter Bar -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-3">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-slate-900">Live Production Control Tower — Shapar Unit</h2>
+            <p class="text-xs text-slate-500">Real-time tracking of work orders, WIP valuation, quality checks, finished goods & wastage</p>
+          </div>
+          <div class="flex items-center gap-2 text-xs text-slate-600">
+            <span class="px-2.5 py-1 rounded-md bg-slate-100 font-medium">Currency: INR (₹)</span>
+            <span class="px-2.5 py-1 rounded-md bg-slate-100 font-medium">Units: Metric (kg, GSM, pcs, m)</span>
+            <button onclick="resetDashboardFilters()" class="px-3 py-1 rounded-md border border-slate-300 hover:bg-slate-50 font-medium text-slate-700 cursor-pointer">
+              Reset Filters
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Shift</label>
+            <select id="filter-shift" onchange="renderDashboard()" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="ALL">All Shifts (A, B, C)</option>
+              <option value="Shift A (06:00 - 14:00)">Shift A (06:00 - 14:00)</option>
+              <option value="Shift B (14:00 - 22:00)">Shift B (14:00 - 22:00)</option>
+              <option value="Shift C (22:00 - 06:00)">Shift C (22:00 - 06:00)</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Machine</label>
+            <select id="filter-machine" onchange="renderDashboard()" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="ALL">All Machines</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Product</label>
+            <select id="filter-product" onchange="renderDashboard()" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="ALL">All Packaging Products</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">Production Status</label>
+            <select id="filter-status" onchange="renderDashboard()" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="ALL">All Statuses</option>
+              <option value="Planned">Planned</option>
+              <option value="Material Pending">Material Pending</option>
+              <option value="Ready for Production">Ready for Production</option>
+              <option value="In Progress">In Progress</option>
+              <option value="On Hold">On Hold</option>
+              <option value="Quality Inspection">Quality Inspection</option>
+              <option value="Rework Required">Rework Required</option>
+              <option value="Completed">Completed</option>
+              <option value="Closed">Closed</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- 9 Required KPI Cards -->
+      <div id="kpi-grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-4"></div>
+
+      <!-- Secondary Live Operational Strip -->
+      <div id="ops-summary-strip" class="grid grid-cols-1 md:grid-cols-3 gap-4"></div>
+
+      <!-- Live Work Orders & Production Execution Table -->
+      <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h3 class="text-sm sm:text-base font-bold text-slate-900">Active Work Orders & Live Floor Status</h3>
+            <p class="text-xs text-slate-500">Click "Open MES Stage Board" on any order to log stage output, rejections, or advance workflow</p>
+          </div>
+          <span id="filtered-wo-count" class="text-xs font-mono bg-slate-100 text-slate-700 px-3 py-1 rounded-full self-start sm:self-auto"></span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="py-3 px-4">Work Order / Batch</th>
+                <th class="py-3 px-4">Product & Customer</th>
+                <th class="py-3 px-4">Current Stage</th>
+                <th class="py-3 px-4">Machine / Shift</th>
+                <th class="py-3 px-4 text-right">Qty (Done / Req)</th>
+                <th class="py-3 px-4 text-right">Wastage</th>
+                <th class="py-3 px-4">Status</th>
+                <th class="py-3 px-4 text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody id="dashboard-wo-tbody" class="divide-y divide-slate-100 text-xs sm:text-sm"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 2: MRP, WORK ORDERS & 10-STAGE MES BOARD                          -->
+    <!-- ===================================================================== -->
+    <section id="tab-mes" class="tab-content hidden space-y-6">
+      <!-- MRP Auto-Planning Summary Card -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pb-4 border-b border-slate-100">
+          <div>
+            <span class="text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold">MRP + MES Engine</span>
+            <h2 class="text-base sm:text-lg font-bold text-slate-900 mt-1">Material Requirement Planning (MRP) & 10-Stage Execution</h2>
+            <p class="text-xs text-slate-500">Select a Work Order below to inspect BOM requirements, batch linkage, and execute configurable manufacturing stages</p>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <label class="text-xs font-semibold text-slate-600">Active Work Order:</label>
+            <select id="mes-wo-selector" onchange="selectWorkOrderForMES(this.value)" class="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+          </div>
+        </div>
+
+        <!-- Selected Work Order Header & MRP Breakdown -->
+        <div id="mes-wo-details" class="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-4"></div>
+      </div>
+
+      <!-- 10-Stage Configurable Production Pipeline -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">10-Stage Production Execution Pipeline</h3>
+            <p class="text-xs text-slate-500">Approved output automatically feeds the next active stage; completed & QC-approved orders update Finished Goods stock</p>
+          </div>
+          <div class="flex items-center gap-3 text-xs">
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> Completed</span>
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-blue-600"></span> Active / Next</span>
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-slate-300"></span> Pending / Skipped</span>
+          </div>
+        </div>
+
+        <div id="mes-stages-container" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3"></div>
+      </div>
+
+      <!-- Interactive Stage Execution Logger Form -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Log Stage Production Run, Rejections & Wastage</h3>
+            <p id="stage-logger-subtitle" class="text-xs text-slate-500">Record output, QC rejections, wastage, operator, downtime & supervisor approval</p>
+          </div>
+          <span id="stage-logger-pe-code" class="text-xs font-mono bg-slate-100 text-slate-800 px-3 py-1 rounded-lg font-semibold"></span>
+        </div>
+
+        <form id="stage-log-form" onsubmit="submitStageLog(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Target Stage (1–10)</label>
+            <select id="log-stage-select" onchange="prefillStageForm()" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Input Qty (units/kg)</label>
+            <input type="number" id="log-input-qty" min="0" step="0.1" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Good Output Qty</label>
+            <input type="number" id="log-output-qty" min="0" step="0.1" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Rejected + Wastage Qty</label>
+            <div class="grid grid-cols-2 gap-2">
+              <input type="number" id="log-rejected-qty" min="0" step="0.1" placeholder="Rej" value="0" class="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              <input type="number" id="log-wastage-qty" min="0" step="0.1" placeholder="Waste" value="0" class="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Machine Used</label>
+            <select id="log-machine-select" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Operator & Shift</label>
+            <div class="grid grid-cols-2 gap-2">
+              <input type="text" id="log-operator" value="Ramesh Patel" required class="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              <select id="log-shift" class="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs sm:text-sm bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <option value="Shift A (06:00 - 14:00)">Shift A</option>
+                <option value="Shift B (14:00 - 22:00)">Shift B</option>
+                <option value="Shift C (22:00 - 06:00)">Shift C</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Duration (hrs) / Downtime (mins)</label>
+            <div class="grid grid-cols-2 gap-2">
+              <input type="number" id="log-duration-hrs" min="0.1" step="0.1" value="4.0" class="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              <input type="number" id="log-downtime-mins" min="0" step="5" value="15" class="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Supervisor Approval & Remarks</label>
+            <div class="flex items-center gap-2">
+              <input type="text" id="log-remarks" placeholder="e.g. GSM & seal ok" class="flex-1 rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              <label class="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 whitespace-nowrap cursor-pointer">
+                <input type="checkbox" id="log-qc-approved" checked class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+                QC OK
+              </label>
+            </div>
+          </div>
+
+          <div class="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <div class="text-xs text-slate-500">
+              Formula: <span class="font-mono">Wastage % = (Wastage ÷ Input) × 100</span> • Advancing Stage 10 automatically posts to Finished Goods inventory.
+            </div>
+            <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs sm:text-sm px-5 py-2.5 rounded-lg transition shadow-sm cursor-pointer">
+              Record Stage Entry & Update ERP
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 3: RAW MATERIAL CONSUMPTION & WASTAGE AUTOMATION                  -->
+    <!-- ===================================================================== -->
+    <section id="tab-materials" class="tab-content hidden space-y-6">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Interactive Consumption & Reconciliation Calculator -->
+        <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div>
+              <span class="text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-semibold">Live Material Formula</span>
+              <h2 class="text-base sm:text-lg font-bold text-slate-900 mt-1">Material Consumption & Variance Calculator</h2>
+            </div>
+            <span class="text-xs font-mono text-slate-500">SKP-MI-2026</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Raw Material Batch</label>
+              <select id="calc-rm-select" onchange="recalculateMaterialSim()" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Standard BOM Qty (kg)</label>
+              <input type="number" id="calc-std-qty" value="450" min="0" step="1" oninput="recalculateMaterialSim()" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Opening Issued Material (kg)</label>
+              <input type="number" id="calc-opening-qty" value="420" min="0" step="1" oninput="recalculateMaterialSim()" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Additional Issued Material (kg)</label>
+              <input type="number" id="calc-additional-qty" value="65" min="0" step="1" oninput="recalculateMaterialSim()" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Unused Returned to Store (kg)</label>
+              <input type="number" id="calc-returned-qty" value="18" min="0" step="1" oninput="recalculateMaterialSim()" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Wastage / Trim Generated (kg)</label>
+              <input type="number" id="calc-wastage-qty" value="19" min="0" step="0.5" oninput="recalculateMaterialSim()" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+          </div>
+
+          <div id="calc-results-box" class="bg-slate-900 text-white rounded-xl p-4 space-y-3"></div>
+
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-xs">
+              <label class="font-semibold text-slate-700">Scrap Class:</label>
+              <select id="calc-scrap-type" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-slate-50">
+                <option value="Reusable Scrap (Granule/Trim Regrind)">Reusable Scrap (Granule/Trim Regrind)</option>
+                <option value="Non-Reusable Scrap (Contaminated/Rejected)">Non-Reusable Scrap (Contaminated/Rejected)</option>
+              </select>
+            </div>
+            <button onclick="commitMaterialIssueToLedger()" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs sm:text-sm px-4 py-2 rounded-lg transition cursor-pointer">
+              Post Consumption & Wastage
+            </button>
+          </div>
+        </div>
+
+        <!-- Raw Material Master & Batch Inventory -->
+        <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm flex flex-col justify-between space-y-4">
+          <div>
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3 mb-3">
+              <div>
+                <h3 class="text-base sm:text-lg font-bold text-slate-900">Raw Material Master & Batch Stock</h3>
+                <p class="text-xs text-slate-500">Supplier batches, rates (₹/kg), warehouse locations & min stock alerts</p>
+              </div>
+              <span class="text-xs font-mono bg-slate-100 px-2.5 py-1 rounded-md text-slate-700">Shapar WH-01/02</span>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th class="py-2.5 px-3">Code & Material</th>
+                    <th class="py-2.5 px-3">Supplier / Spec</th>
+                    <th class="py-2.5 px-3 text-right">Stock</th>
+                    <th class="py-2.5 px-3 text-right">Rate</th>
+                    <th class="py-2.5 px-3">Alert</th>
+                  </tr>
+                </thead>
+                <tbody id="rm-master-tbody" class="divide-y divide-slate-100"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="material-alerts-banner" class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"></div>
+        </div>
+      </div>
+
+      <!-- Wastage & Scrap Ledger -->
+      <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Stage Wastage, Rejection & Scrap Log</h3>
+            <p class="text-xs text-slate-500">Tracks cutting trim, printing rejection, machine setup wastage & financial cost impact in ₹</p>
+          </div>
+          <span id="total-wastage-cost-badge" class="text-xs font-mono bg-rose-50 text-rose-700 border border-rose-200 px-3 py-1 rounded-full font-semibold self-start sm:self-auto"></span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="py-3 px-4">Wastage ID / WO</th>
+                <th class="py-3 px-4">Stage & Category</th>
+                <th class="py-3 px-4">Scrap Classification</th>
+                <th class="py-3 px-4 text-right">Input Qty</th>
+                <th class="py-3 px-4 text-right">Wastage Qty</th>
+                <th class="py-3 px-4 text-right">Wastage %</th>
+                <th class="py-3 px-4 text-right">Cost Impact (₹)</th>
+              </tr>
+            </thead>
+            <tbody id="wastage-ledger-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- TAB 4: MACHINES, COSTING & FINANCIAL YEAR ANALYTICS                   -->
+    <!-- ===================================================================== -->
+    <section id="tab-machines-costing" class="tab-content hidden space-y-6">
+      <!-- Machine Monitoring Cards -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h2 class="text-base sm:text-lg font-bold text-slate-900">Machine Automation & Live Floor Monitoring</h2>
+            <p class="text-xs text-slate-500">PLC/IoT & manual counter telemetry, utilization %, downtime, maintenance due & quick status toggle</p>
+          </div>
+          <span class="text-xs font-mono text-slate-500">SKP-MJ-2026 • Shapar Shopfloor</span>
+        </div>
+        <div id="machine-cards-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4"></div>
+      </div>
+
+      <!-- Production Costing & Profitability Breakdown -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h3 class="text-base sm:text-lg font-bold text-slate-900">Production Costing & Order Profitability (₹)</h3>
+            <p class="text-xs text-slate-500">Raw Material + Labour + Machine + Overheads, Cost/Unit, Wastage Cost & Gross Margin %</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <label class="text-xs font-semibold text-slate-600">Inspect Order:</label>
+            <select id="costing-wo-select" onchange="renderCostingSection()" class="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs sm:text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+          </div>
+        </div>
+
+        <div id="costing-breakdown-grid" class="grid grid-cols-1 lg:grid-cols-3 gap-4"></div>
+      </div>
+
+      <!-- Financial Year Comparison Table (FY 2024-25 vs FY 2025-26 vs FY 2026-27) -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+        <div>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900">Financial Year-Wise Manufacturing Comparison</h3>
+          <p class="text-xs text-slate-500">Historical preservation across financial years without overwriting prior-year records</p>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <th class="py-3 px-4">Metric</th>
+                <th class="py-3 px-4 text-right">FY 2024-25</th>
+                <th class="py-3 px-4 text-right">FY 2025-26</th>
+                <th class="py-3 px-4 text-right">FY 2026-27 (YTD)</th>
+                <th class="py-3 px-4 text-right">YoY Trend (25→26)</th>
+              </tr>
+            </thead>
+            <tbody id="fy-comparison-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- MODAL: CREATE NEW WORK ORDER (MRP AUTO-GENERATION)                    -->
+  <!-- ===================================================================== -->
+  <div id="new-wo-modal" class="fixed inset-0 z-50 hidden bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-xl w-full p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div>
+          <h3 class="text-base sm:text-lg font-bold text-slate-900">Create Production Work Order (MRP)</h3>
+          <p class="text-xs text-slate-500">Auto-assigns SKP-WO-2026-xxxxx, SKP-BAT-2026-xxxxx, BOM & 10-stage workflow</p>
+        </div>
+        <button onclick="closeNewWorkOrderModal()" class="text-slate-400 hover:text-slate-700 text-lg font-bold px-2 py-1 rounded-lg cursor-pointer">✕</button>
+      </div>
+
+      <form id="new-wo-form" onsubmit="createNewWorkOrder(event)" class="space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Customer Name</label>
+            <input type="text" id="nwo-customer" value="Saurashtra Agro Foods Pvt Ltd" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Sales Order Ref</label>
+            <input type="text" id="nwo-so-ref" value="SO-2026-884" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Product Master (BOM Linked)</label>
+            <select id="nwo-product-select" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Required Order Qty (pcs/units)</label>
+            <input type="number" id="nwo-qty" value="10000" min="100" step="100" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Assigned Machine</label>
+            <select id="nwo-machine-select" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"></select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Shift</label>
+            <select id="nwo-shift-select" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="Shift A (06:00 - 14:00)">Shift A (06:00 - 14:00)</option>
+              <option value="Shift B (14:00 - 22:00)">Shift B (14:00 - 22:00)</option>
+              <option value="Shift C (22:00 - 06:00)">Shift C (22:00 - 06:00)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
+            <select id="nwo-priority-select" class="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option value="High (Urgent)">High (Urgent)</option>
+              <option value="Normal" selected>Normal</option>
+              <option value="Low">Low</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Supervisor & Production Instructions</label>
+          <input type="text" id="nwo-supervisor" value="Kiran Parmar • Verify 5-ply bursting strength & rotogravure print register" required class="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <button type="button" onclick="closeNewWorkOrderModal()" class="px-4 py-2 rounded-lg border border-slate-300 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+            Cancel
+          </button>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold cursor-pointer">
+            Generate Work Order & MRP
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Footer -->
+  <footer class="bg-white border-t border-slate-200 mt-10">
+    <div class="max-w-[1600px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+      <div>
+        <span class="font-semibold text-slate-800">Sky King Packing</span> — Manufacturing Automation ERP Demo • Shapar, Rajkot, Gujarat, India
+      </div>
+      <div class="font-mono">
+        Contact: +91 7600738033 • Client: Parth Javiya
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // =========================================================================
+    // 1. MASTER DATA & INITIAL STATE (AUTHENTIC PACKAGING MANUFACTURING)
+    // =========================================================================
+    const STAGE_DEFINITIONS = [
+      { id: 1, name: 'Raw Material Preparation', short: 'RM Prep' },
+      { id: 2, name: 'Material Cutting / Sizing', short: 'Cutting/Sizing' },
+      { id: 3, name: 'Printing / Branding', short: 'Printing' },
+      { id: 4, name: 'Lamination / Coating', short: 'Lamination' },
+      { id: 5, name: 'Conversion / Processing', short: 'Conversion' },
+      { id: 6, name: 'Folding / Forming', short: 'Folding/Forming' },
+      { id: 7, name: 'Stitching / Sealing / Assembly', short: 'Sealing/Assembly' },
+      { id: 8, name: 'Finishing', short: 'Finishing' },
+      { id: 9, name: 'Quality Inspection', short: 'QC Check' },
+      { id: 10, name: 'Final Packing', short: 'Final Packing' }
+    ];
+
+    const productsMaster = [
+      {
+        code: 'SKP-PRD-00001',
+        name: '5-Ply Heavy Duty Corrugated Export Box (600x400x400 mm)',
+        bomCode: 'SKP-BOM-00001-R03',
+        unitPrice: 68.0,
+        stdCost: 51.4,
+        stdMatKgPerUnit: 0.82,
+        rmCode: 'SKP-RM-00001',
+        activeStages: [1, 2, 3, 5, 6, 7, 8, 9, 10]
+      },
+      {
+        code: 'SKP-PRD-00002',
+        name: 'BOPP Laminated Stand-Up Food Pouch (500g / 120 Micron)',
+        bomCode: 'SKP-BOM-00002-R02',
+        unitPrice: 4.8,
+        stdCost: 3.35,
+        stdMatKgPerUnit: 0.012,
+        rmCode: 'SKP-RM-00002',
+        activeStages: [1, 2, 3, 4, 5, 7, 9, 10]
+      },
+      {
+        code: 'SKP-PRD-00003',
+        name: 'Woven PP Laminated Cement/Fertilizer Sack (50 kg)',
+        bomCode: 'SKP-BOM-00003-R04',
+        unitPrice: 19.5,
+        stdCost: 14.2,
+        stdMatKgPerUnit: 0.095,
+        rmCode: 'SKP-RM-00003',
+        activeStages: [1, 2, 3, 4, 6, 7, 9, 10]
+      },
+      {
+        code: 'SKP-PRD-00004',
+        name: 'Die-Cut Duplex Pharma Carton Box (180 GSM)',
+        bomCode: 'SKP-BOM-00004-R01',
+        unitPrice: 8.2,
+        stdCost: 5.65,
+        stdMatKgPerUnit: 0.038,
+        rmCode: 'SKP-RM-00004',
+        activeStages: [1, 2, 3, 4, 5, 6, 7, 9, 10]
+      }
+    ];
+
+    const rawMaterialsMaster = [
+      {
+        code: 'SKP-RM-00001',
+        name: 'Kraft Paper Reel (180 GSM, 28 BF)',
+        spec: '180 GSM • 1400mm Roll',
+        supplier: 'Narmada Kraft Mills, Vapi',
+        stockKg: 6400,
+        minStockKg: 3500,
+        ratePerKg: 42.5,
+        warehouse: 'WH-01 Roll Bay'
+      },
+      {
+        code: 'SKP-RM-00002',
+        name: 'BOPP + PET Lamination Film Roll',
+        spec: '12 mic PET / 20 mic BOPP',
+        supplier: 'Gujarat Flexi Films, Morbi',
+        stockKg: 1180,
+        minStockKg: 1500,
+        ratePerKg: 168.0,
+        warehouse: 'WH-02 Clean Room'
+      },
+      {
+        code: 'SKP-RM-00003',
+        name: 'PP Woven Fabric Roll (75 GSM)',
+        spec: '10x10 Mesh • UV Stabilized',
+        supplier: 'Shapar Polyweave Industries',
+        stockKg: 4950,
+        minStockKg: 2500,
+        ratePerKg: 114.0,
+        warehouse: 'WH-01 Woven Rack'
+      },
+      {
+        code: 'SKP-RM-00004',
+        name: 'ITC Cyber XL Duplex Board Sheet',
+        spec: '180 GSM • High Gloss Coat',
+        supplier: 'Rajkot Paper & Board Agency',
+        stockKg: 920,
+        minStockKg: 1200,
+        ratePerKg: 76.0,
+        warehouse: 'WH-02 Sheet Bay'
+      }
+    ];
+
+    const machinesMaster = [
+      {
+        id: 'SKP-MJ-2026-01',
+        name: '5-Ply Automatic Corrugation & Flute Line #1',
+        category: 'Corrugation & Conversion',
+        speed: '120 m/min',
+        utilization: 88,
+        status: 'Running',
+        downtimeHrs: 1.5,
+        powerKw: 48,
+        hourlyCost: 620,
+        nextMaintenance: '2026-12-10'
+      },
+      {
+        id: 'SKP-MJ-2026-02',
+        name: '8-Color Rotogravure Printing Press #2',
+        category: 'Printing & Branding',
+        speed: '180 m/min',
+        utilization: 81,
+        status: 'Running',
+        downtimeHrs: 2.2,
+        powerKw: 65,
+        hourlyCost: 890,
+        nextMaintenance: '2026-12-05'
+      },
+      {
+        id: 'SKP-MJ-2026-03',
+        name: 'Solventless Lamination & Slitting Unit #3',
+        category: 'Lamination / Coating',
+        speed: '210 m/min',
+        utilization: 64,
+        status: 'Idle',
+        downtimeHrs: 3.0,
+        powerKw: 34,
+        hourlyCost: 460,
+        nextMaintenance: '2026-12-18'
+      },
+      {
+        id: 'SKP-MJ-2026-04',
+        name: 'Automatic Folder Gluer & Stitcher #4',
+        category: 'Folding, Stitching & Sealing',
+        speed: '150 pcs/min',
+        utilization: 42,
+        status: 'Maintenance',
+        downtimeHrs: 5.5,
+        powerKw: 22,
+        hourlyCost: 340,
+        nextMaintenance: 'DUE TODAY'
+      }
+    ];
+
+    const financialYearsData = [
+      {
+        fy: 'FY 2024-25',
+        totalOrders: 412,
+        productionVolume: '18,45,000 units',
+        rmCost: 28450000,
+        wastagePct: 3.4,
+        machineUtil: 74.5,
+        grossMarginPct: 21.8,
+        netProfit: 8640000
+      },
+      {
+        fy: 'FY 2025-26',
+        totalOrders: 528,
+        productionVolume: '24,90,000 units',
+        rmCost: 36920000,
+        wastagePct: 2.7,
+        machineUtil: 81.2,
+        grossMarginPct: 25.4,
+        netProfit: 12950000
+      },
+      {
+        fy: 'FY 2026-27',
+        totalOrders: 376,
+        productionVolume: '19,15,000 units',
+        rmCost: 27840000,
+        wastagePct: 2.1,
+        machineUtil: 84.6,
+        grossMarginPct: 27.9,
+        netProfit: 10480000
+      }
+    ];
+
+    function buildInitialStages(productCode, currentStageIdx, reqQty, completedQty) {
+      const prod = productsMaster.find(p => p.code === productCode) || productsMaster[0];
+      return STAGE_DEFINITIONS.map((st, idx) => {
+        const isApplicable = prod.activeStages.includes(st.id);
+        let status = 'Pending';
+        let inQty = 0;
+        let outQty = 0;
+        let rejQty = 0;
+        let wasteQty = 0;
+        let approved = false;
+
+        if (!isApplicable) {
+          status = 'Skipped';
+        } else if (idx < currentStageIdx) {
+          status = 'Completed';
+          inQty = reqQty;
+          outQty = completedQty;
+          rejQty = Math.round(reqQty * 0.005);
+          wasteQty = Number((reqQty * 0.015).toFixed(1));
+          approved = true;
+        } else if (idx === currentStageIdx) {
+          status = 'In Progress';
+          inQty = reqQty;
+          outQty = completedQty;
+          rejQty = Math.round(reqQty * 0.004);
+          wasteQty = Number((reqQty * 0.012).toFixed(1));
+          approved = false;
+        }
+
+        return {
+          ...st,
+          applicable: isApplicable,
+          status,
+          inQty,
+          outQty,
+          rejQty,
+          wasteQty,
+          approved,
+          peCode: `SKP-PE-2026-00${10 + idx}`
+        };
+      });
+    }
+
+    let appState = {
+      selectedFy: 'FY 2026-27',
+      selectedWoId: 'SKP-WO-2026-00101',
+      woSequence: 105,
+      finishedGoodsValueInr: 1842500,
+      finishedGoodsReadyQty: 26400,
+      completedTodayQty: 14850,
+      qualityPendingCount: 2,
+      workOrders: [
+        {
+          woNumber: 'SKP-WO-2026-00101',
+          batchNumber: 'SKP-BAT-2026-00101',
+          customer: 'Kaveri Spices & Exports, Gondal',
+          soRef: 'SO-2026-841',
+          productCode: 'SKP-PRD-00001',
+          requiredQty: 12000,
+          completedQty: 7800,
+          currentStageIndex: 6, // Stitching / Sealing / Assembly
+          machineId: 'SKP-MJ-2026-01',
+          shift: 'Shift A (06:00 - 14:00)',
+          operator: 'Ramesh Patel',
+          supervisor: 'Kiran Parmar',
+          status: 'In Progress',
+          priority: 'High (Urgent)',
+          rmConsumedKg: 6420,
+          wastageQty: 148,
+          labourCost: 48500,
+          machineCost: 54200,
+          overheadCost: 22000
+        },
+        {
+          woNumber: 'SKP-WO-2026-00102',
+          batchNumber: 'SKP-BAT-2026-00102',
+          customer: 'Girnar Namkeen Co., Junagadh',
+          soRef: 'SO-2026-849',
+          productCode: 'SKP-PRD-00002',
+          requiredQty: 85000,
+          completedQty: 62000,
+          currentStageIndex: 8, // Quality Inspection
+          machineId: 'SKP-MJ-2026-02',
+          shift: 'Shift A (06:00 - 14:00)',
+          operator: 'Vikram Jadeja',
+          supervisor: 'Kiran Parmar',
+          status: 'Quality Inspection',
+          priority: 'High (Urgent)',
+          rmConsumedKg: 765,
+          wastageQty: 19,
+          labourCost: 34000,
+          machineCost: 46800,
+          overheadCost: 16500
+        },
+        {
+          woNumber: 'SKP-WO-2026-00103',
+          batchNumber: 'SKP-BAT-2026-00103',
+          customer: 'Saurashtra Minerals & Fertilizers',
+          soRef: 'SO-2026-855',
+          productCode: 'SKP-PRD-00003',
+          requiredQty: 25000,
+          completedQty: 0,
+          currentStageIndex: 0,
+          machineId: 'SKP-MJ-2026-03',
+          shift: 'Shift B (14:00 - 22:00)',
+          operator: 'Dipak Gohil',
+          supervisor: 'Hitesh Solanki',
+          status: 'Material Pending',
+          priority: 'Normal',
+          rmConsumedKg: 0,
+          wastageQty: 0,
+          labourCost: 12000,
+          machineCost: 9200,
+          overheadCost: 6500
+        },
+        {
+          woNumber: 'SKP-WO-2026-00104',
+          batchNumber: 'SKP-BAT-2026-00104',
+          customer: 'Aarogya Healthcare Formulations',
+          soRef: 'SO-2026-862',
+          productCode: 'SKP-PRD-00004',
+          requiredQty: 40000,
+          completedQty: 18500,
+          currentStageIndex: 4,
+          machineId: 'SKP-MJ-2026-04',
+          shift: 'Shift C (22:00 - 06:00)',
+          operator: 'Mahesh Rathod',
+          supervisor: 'Hitesh Solanki',
+          status: 'On Hold',
+          priority: 'Normal',
+          rmConsumedKg: 715,
+          wastageQty: 21,
+          labourCost: 24500,
+          machineCost: 19800,
+          overheadCost: 11200
+        }
+      ],
+      wastageLogs: [
+        {
+          id: 'SKP-WST-2026-00041',
+          woNumber: 'SKP-WO-2026-00101',
+          stageName: 'Material Cutting / Sizing',
+          category: 'Cutting Wastage',
+          scrapType: 'Reusable Scrap (Granule/Trim Regrind)',
+          inputQty: 12000,
+          wastageQty: 148,
+          ratePerUnit: 42.5
+        },
+        {
+          id: 'SKP-WST-2026-00042',
+          woNumber: 'SKP-WO-2026-00102',
+          stageName: 'Printing / Branding',
+          category: 'Printing Rejection',
+          scrapType: 'Non-Reusable Scrap (Contaminated/Rejected)',
+          inputQty: 85000,
+          wastageQty: 920,
+          ratePerUnit: 3.35
+        },
+        {
+          id: 'SKP-WST-2026-00043',
+          woNumber: 'SKP-WO-2026-00104',
+          stageName: 'Conversion / Processing',
+          category: 'Machine-related Rejection',
+          scrapType: 'Reusable Scrap (Granule/Trim Regrind)',
+          inputQty: 20000,
+          wastageQty: 310,
+          ratePerUnit: 5.65
+        }
+      ]
+    };
+
+    // Hydrate stage arrays on each work order
+    appState.workOrders.forEach(wo => {
+      wo.stages = buildInitialStages(wo.productCode, wo.currentStageIndex, wo.requiredQty, wo.completedQty);
+    });
+
+    // =========================================================================
+    // 2. HELPERS (CURRENCY, BADGES, TOASTS)
+    // =========================================================================
+    function formatINR(amount) {
+      return new Intl.NumberFormat('en-IN', {
+        style: 'currency',
+        currency: 'INR',
+        maximumFractionDigits: 0
+      }).format(amount || 0);
+    }
+
+    function formatNum(num) {
+      return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 1 }).format(num || 0);
+    }
+
+    function getStatusBadgeClass(status) {
+      const map = {
+        'Planned': 'bg-slate-100 text-slate-700 border-slate-300',
+        'Material Pending': 'bg-amber-50 text-amber-800 border-amber-300',
+        'Ready for Production': 'bg-sky-50 text-sky-800 border-sky-300',
+        'In Progress': 'bg-blue-50 text-blue-700 border-blue-300',
+        'On Hold': 'bg-orange-50 text-orange-800 border-orange-300',
+        'Quality Inspection': 'bg-purple-50 text-purple-800 border-purple-300',
+        'Rework Required': 'bg-rose-50 text-rose-800 border-rose-300',
+        'Completed': 'bg-emerald-50 text-emerald-800 border-emerald-300',
+        'Closed': 'bg-zinc-100 text-zinc-700 border-zinc-300'
+      };
+      return map[status] || 'bg-slate-100 text-slate-700 border-slate-300';
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const colorMap = {
+        success: 'bg-emerald-900 text-emerald-100 border-emerald-700',
+        warn: 'bg-amber-900 text-amber-100 border-amber-700',
+        info: 'bg-slate-900 text-white border-slate-700'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto border rounded-xl px-4 py-3 text-xs sm:text-sm shadow-lg transition transform duration-200 ${colorMap[type] || colorMap.info}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 220);
+      }, 3400);
+    }
+
+    // =========================================================================
+    // 3. TAB SWITCHING & DROPDOWN INITIALIZATION
+    // =========================================================================
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-content').forEach(sec => sec.classList.add('hidden'));
+      document.getElementById(`tab-${tabId}`).classList.remove('hidden');
+
+      document.querySelectorAll('.nav-tab').forEach(btn => {
+        if (btn.dataset.tab === tabId) {
+          btn.className = 'nav-tab px-3.5 py-2 rounded-lg font-medium transition cursor-pointer bg-blue-600 text-white';
+        } else {
+          btn.className = 'nav-tab px-3.5 py-2 rounded-lg font-medium transition cursor-pointer text-slate-300 hover:bg-slate-800 hover:text-white';
+        }
+      });
+
+      renderAll();
+    }
+
+    function populateStaticSelects() {
+      // Dashboard filter selects
+      const fMachine = document.getElementById('filter-machine');
+      fMachine.innerHTML = '<option value="ALL">All Machines</option>' + machinesMaster.map(m =>
+        `<option value="${m.id}">${m.id.slice(-2)} — ${m.name.split(' ').slice(0, 3).join(' ')}</option>`
+      ).join('');
+
+      const fProduct = document.getElementById('filter-product');
+      fProduct.innerHTML = '<option value="ALL">All Packaging Products</option>' + productsMaster.map(p =>
+        `<option value="${p.code}">${p.code} — ${p.name.slice(0, 32)}...</option>`
+      ).join('');
+
+      // Material calculator RM select
+      const calcRm = document.getElementById('calc-rm-select');
+      calcRm.innerHTML = rawMaterialsMaster.map(rm =>
+        `<option value="${rm.code}" data-rate="${rm.ratePerKg}">${rm.code} — ${rm.name} (${formatINR(rm.ratePerKg)}/kg)</option>`
+      ).join('');
+
+      // New WO modal selects
+      const nwoProd = document.getElementById('nwo-product-select');
+      nwoProd.innerHTML = productsMaster.map(p =>
+        `<option value="${p.code}">${p.code} — ${p.name}</option>`
+      ).join('');
+
+      const nwoMach = document.getElementById('nwo-machine-select');
+      nwoMach.innerHTML = machinesMaster.map(m =>
+        `<option value="${m.id}">${m.id} — ${m.name}</option>`
+      ).join('');
+
+      // Stage logger machine select
+      const logMach = document.getElementById('log-machine-select');
+      logMach.innerHTML = machinesMaster.map(m =>
+        `<option value="${m.id}">${m.id} — ${m.name}</option>`
+      ).join('');
+    }
+
+    // =========================================================================
+    // 4. TAB 1: LIVE PRODUCTION CONTROL DASHBOARD
+    // =========================================================================
+    function resetDashboardFilters() {
+      document.getElementById('filter-shift').value = 'ALL';
+      document.getElementById('filter-machine').value = 'ALL';
+      document.getElementById('filter-product').value = 'ALL';
+      document.getElementById('filter-status').value = 'ALL';
+      renderDashboard();
+      showToast('Dashboard filters reset to ALL.', 'info');
+    }
+
+    function getFilteredWorkOrders() {
+      const shift = document.getElementById('filter-shift').value;
+      const machine = document.getElementById('filter-machine').value;
+      const product = document.getElementById('filter-product').value;
+      const status = document.getElementById('filter-status').value;
+
+      return appState.workOrders.filter(wo => {
+        if (shift !== 'ALL' && wo.shift !== shift) return false;
+        if (machine !== 'ALL' && wo.machineId !== machine) return false;
+        if (product !== 'ALL' && wo.productCode !== product) return false;
+        if (status !== 'ALL' && wo.status !== status) return false;
+        return true;
+      });
+    }
+
+    function renderDashboard() {
+      const allWos = appState.workOrders;
+      const filtered = getFilteredWorkOrders();
+
+      const activeCount = allWos.filter(w => !['Completed', 'Closed'].includes(w.status)).length;
+      const waitingMaterial = allWos.filter(w => w.status === 'Material Pending').length;
+      const waitingMachine = allWos.filter(w => w.status === 'Ready for Production' || w.status === 'On Hold').length;
+      const runningNow = allWos.filter(w => w.status === 'In Progress').length;
+      const pendingQty = allWos.reduce((acc, w) => acc + Math.max(0, w.requiredQty - w.completedQty), 0);
+
+      // WIP valuation in INR
+      const wipValue = allWos.reduce((acc, w) => {
+        const prod = productsMaster.find(p => p.code === w.productCode) || productsMaster[0];
+        const wipUnits = Math.max(0, w.completedQty);
+        return acc + wipUnits * prod.stdCost;
+      }, 0);
+
+      // Overall wastage %
+      const totalReq = allWos.reduce((acc, w) => acc + w.requiredQty, 0) || 1;
+      const totalWasteUnits = appState.wastageLogs.reduce((acc, l) => acc + l.wastageQty, 0);
+      const wastagePct = ((totalWasteUnits / totalReq) * 100).toFixed(2);
+
+      const kpis = [
+        { label: 'Active Work Orders', value: activeCount, sub: `${allWos.length} total orders`, accent: 'border-l-blue-600' },
+        { label: 'Waiting for Material', value: waitingMaterial, sub: 'MRP shortage alert', accent: 'border-l-amber-500' },
+        { label: 'Waiting / Hold Machine', value: waitingMachine, sub: 'Queue & hold orders', accent: 'border-l-orange-500' },
+        { label: 'Production Running Now', value: runningNow, sub: 'Active floor lines', accent: 'border-l-emerald-600' },
+        { label: 'Completed Today', value: formatNum(appState.completedTodayQty), sub: 'Approved units today', accent: 'border-l-indigo-600' },
+        { label: 'Pending Production Qty', value: formatNum(pendingQty), sub: 'Balance to manufacture', accent: 'border-l-slate-700' },
+        { label: 'WIP Value (₹)', value: formatINR(wipValue), sub: 'Work-in-progress stock', accent: 'border-l-cyan-600' },
+        { label: 'Wastage %', value: `${wastagePct}%`, sub: `${formatNum(totalWasteUnits)} waste units`, accent: 'border-l-rose-600' },
+        { label: 'Finished Goods Ready (₹)', value: formatINR(appState.finishedGoodsValueInr), sub: `${formatNum(appState.finishedGoodsReadyQty)} units ready`, accent: 'border-l-emerald-500' }
+      ];
+
+      document.getElementById('kpi-grid').innerHTML = kpis.map(k => `
+        <div class="bg-white rounded-xl border border-slate-200 border-l-4 ${k.accent} p-3.5 shadow-sm">
+          <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">${k.label}</p>
+          <p class="text-lg sm:text-xl font-extrabold text-slate-900 mt-1 tabular-nums">${k.value}</p>
+          <p class="text-[11px] text-slate-400 mt-0.5">${k.sub}</p>
+        </div>
+      `).join('');
+
+      // Operational summary strip
+      const totalRmConsumed = allWos.reduce((s, w) => s + w.rmConsumedKg, 0);
+      const totalDowntime = machinesMaster.reduce((s, m) => s + m.downtimeHrs, 0).toFixed(1);
+      document.getElementById('ops-summary-strip').innerHTML = `
+        <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex items-center justify-between shadow-sm">
+          <div>
+            <p class="text-xs text-slate-500 font-medium">Raw Material Consumed (Live)</p>
+            <p class="text-base font-bold text-slate-900 tabular-nums mt-0.5">${formatNum(totalRmConsumed)} kg</p>
+          </div>
+          <span class="text-xs font-mono bg-blue-50 text-blue-700 px-2.5 py-1 rounded-lg">BOM Linked</span>
+        </div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex items-center justify-between shadow-sm">
+          <div>
+            <p class="text-xs text-slate-500 font-medium">Machine Downtime & QC Pending</p>
+            <p class="text-base font-bold text-slate-900 tabular-nums mt-0.5">${totalDowntime} hrs • ${appState.qualityPendingCount} QC Lots</p>
+          </div>
+          <span class="text-xs font-mono bg-amber-50 text-amber-800 px-2.5 py-1 rounded-lg">Shopfloor</span>
+        </div>
+        <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex items-center justify-between shadow-sm">
+          <div>
+            <p class="text-xs text-slate-500 font-medium">Product-Wise Output & Shift</p>
+            <p class="text-base font-bold text-slate-900 tabular-nums mt-0.5">${allWos.length} Batches • 3 Shifts</p>
+          </div>
+          <span class="text-xs font-mono bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-lg">Auto-Tracked</span>
+        </div>
+      `;
+
+      // Table rows
+      document.getElementById('filtered-wo-count').textContent = `Showing ${filtered.length} of ${allWos.length} Work Orders`;
+      const tbody = document.getElementById('dashboard-wo-tbody');
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="8" class="py-8 text-center text-slate-500">No work orders match the active filters.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(wo => {
+        const prod = productsMaster.find(p => p.code === wo.productCode) || productsMaster[0];
+        const stage = STAGE_DEFINITIONS[wo.currentStageIndex] || STAGE_DEFINITIONS[0];
+        const pct = Math.min(100, Math.round((wo.completedQty / (wo.requiredQty || 1)) * 100));
+
+        return `
+          <tr class="hover:bg-slate-50/80 transition">
+            <td class="py-3 px-4">
+              <div class="font-mono font-semibold text-blue-700 text-xs">${wo.woNumber}</div>
+              <div class="font-mono text-[11px] text-slate-500">${wo.batchNumber}</div>
+            </td>
+            <td class="py-3 px-4 max-w-xs">
+              <div class="font-semibold text-slate-900 text-xs sm:text-sm truncate">${prod.name}</div>
+              <div class="text-xs text-slate-500 truncate">${wo.customer} (${wo.soRef})</div>
+            </td>
+            <td class="py-3 px-4">
+              <div class="text-xs font-semibold text-slate-800">Stage ${stage.id}/10: ${stage.short}</div>
+              <div class="text-[11px] text-slate-500">Op: ${wo.operator}</div>
+            </td>
+            <td class="py-3 px-4 text-xs">
+              <div class="font-mono font-medium text-slate-800">${wo.machineId}</div>
+              <div class="text-slate-500">${wo.shift.split(' ')[0]} ${wo.shift.split(' ')[1]}</div>
+            </td>
+            <td class="py-3 px-4 text-right tabular-nums">
+              <div class="font-bold text-slate-900">${formatNum(wo.completedQty)} / ${formatNum(wo.requiredQty)}</div>
+              <div class="w-24 ml-auto bg-slate-200 rounded-full h-1.5 mt-1 overflow-hidden">
+                <div class="bg-blue-600 h-1.5 rounded-full" style="width:${pct}%"></div>
+              </div>
+            </td>
+            <td class="py-3 px-4 text-right tabular-nums text-xs font-semibold text-rose-700">
+              ${formatNum(wo.wastageQty)}
+            </td>
+            <td class="py-3 px-4">
+              <span class="inline-block border text-xs font-semibold px-2.5 py-0.5 rounded-full ${getStatusBadgeClass(wo.status)}">
+                ${wo.status}
+              </span>
+            </td>
+            <td class="py-3 px-4 text-center">
+              <button onclick="openMesForWorkOrder('${wo.woNumber}')" class="bg-slate-900 hover:bg-blue-600 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
+                MES Stages
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function openMesForWorkOrder(woNumber) {
+      appState.selectedWoId = woNumber;
+      switchTab('mes');
+    }
+
+    // =========================================================================
+    // 5. TAB 2: MRP, WORK ORDERS & 10-STAGE MES BOARD
+    // =========================================================================
+    function selectWorkOrderForMES(woNumber) {
+      appState.selectedWoId = woNumber;
+      renderMES();
+    }
+
+    function renderMES() {
+      const selector = document.getElementById('mes-wo-selector');
+      selector.innerHTML = appState.workOrders.map(w =>
+        `<option value="${w.woNumber}" ${w.woNumber === appState.selectedWoId ? 'selected' : ''}>${w.woNumber} • ${w.batchNumber} (${w.status})</option>`
+      ).join('');
+
+      const wo = appState.workOrders.find(w => w.woNumber === appState.selectedWoId) || appState.workOrders[0];
+      if (!wo) return;
+      appState.selectedWoId = wo.woNumber;
+
+      const prod = productsMaster.find(p => p.code === wo.productCode) || productsMaster[0];
+      const rm = rawMaterialsMaster.find(r => r.code === prod.rmCode) || rawMaterialsMaster[0];
+      const bomReqKg = Number((wo.requiredQty * prod.stdMatKgPerUnit).toFixed(1));
+      const shortageKg = Math.max(0, Number((bomReqKg - rm.stockKg).toFixed(1)));
+
+      // Top MRP + Work Order details
+      document.getElementById('mes-wo-details').innerHTML = `
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-mono font-bold text-blue-700">${wo.woNumber}</span>
+            <span class="border text-xs font-semibold px-2 py-0.5 rounded-full ${getStatusBadgeClass(wo.status)}">${wo.status}</span>
+          </div>
+          <p class="text-sm font-bold text-slate-900">${prod.name}</p>
+          <p class="text-xs text-slate-600">Customer: <span class="font-medium">${wo.customer}</span> • SO: <span class="font-mono">${wo.soRef}</span></p>
+          <p class="text-xs text-slate-500">BOM: <span class="font-mono">${prod.bomCode}</span> • Batch: <span class="font-mono">${wo.batchNumber}</span></p>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">MRP Material Check (${rm.code})</p>
+          <p class="text-sm font-bold text-slate-900">${rm.name}</p>
+          <div class="text-xs text-slate-700 tabular-nums space-y-0.5">
+            <div>BOM Required: <span class="font-semibold">${formatNum(bomReqKg)} kg</span> (${prod.stdMatKgPerUnit} kg/unit)</div>
+            <div>Available Stock: <span class="font-semibold">${formatNum(rm.stockKg)} kg</span> (${rm.warehouse})</div>
+            <div>Purchase Requisition Needed: <span class="font-semibold ${shortageKg > 0 ? 'text-rose-700' : 'text-emerald-700'}">${shortageKg > 0 ? formatNum(shortageKg) + ' kg (PR Auto-Drafted)' : '0 kg — Sufficient'}</span></div>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-1.5">
+          <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">Dispatch & Floor Allocation</p>
+          <p class="text-sm font-bold text-slate-900 tabular-nums">Done: ${formatNum(wo.completedQty)} / ${formatNum(wo.requiredQty)} units</p>
+          <p class="text-xs text-slate-600">Machine: <span class="font-mono font-medium">${wo.machineId}</span> • ${wo.shift}</p>
+          <p class="text-xs text-slate-600">Supervisor: <span class="font-medium">${wo.supervisor}</span> • Priority: <span class="font-semibold">${wo.priority}</span></p>
+        </div>
+      `;
+
+      // 10 Stages Grid
+      const stagesBox = document.getElementById('mes-stages-container');
+      stagesBox.innerHTML = wo.stages.map((st, idx) => {
+        let cardStyle = 'border-slate-200 bg-white';
+        let badge = '<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">Pending</span>';
+
+        if (!st.applicable) {
+          cardStyle = 'border-slate-100 bg-slate-50/60 opacity-60';
+          badge = '<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-500">Not Applicable</span>';
+        } else if (st.status === 'Completed') {
+          cardStyle = 'border-emerald-300 bg-emerald-50/40';
+          badge = '<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Completed</span>';
+        } else if (idx === wo.currentStageIndex) {
+          cardStyle = 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/20';
+          badge = '<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-600 text-white">Current Stage</span>';
+        }
+
+        return `
+          <div onclick="focusStageInLogger(${st.id})" class="rounded-xl border ${cardStyle} p-3 flex flex-col justify-between cursor-pointer transition hover:shadow-xs">
+            <div>
+              <div class="flex items-center justify-between gap-1 mb-1.5">
+                <span class="text-[11px] font-mono font-bold text-slate-500">STG-0${st.id}</span>
+                ${badge}
+              </div>
+              <p class="text-xs font-bold text-slate-900 leading-snug">${st.name}</p>
+              <p class="text-[10px] font-mono text-slate-400 mt-0.5">${st.peCode}</p>
+            </div>
+
+            <div class="mt-3 pt-2 border-t border-slate-200/70 text-[11px] tabular-nums space-y-0.5 text-slate-600">
+              <div class="flex justify-between"><span>In / Out:</span><span class="font-semibold text-slate-800">${formatNum(st.inQty)} / ${formatNum(st.outQty)}</span></div>
+              <div class="flex justify-between"><span>Rej / Waste:</span><span class="font-semibold text-rose-700">${formatNum(st.rejQty)} / ${formatNum(st.wasteQty)}</span></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Populate stage selector in logger form
+      const logStageSel = document.getElementById('log-stage-select');
+      const defaultStageId = (wo.stages[wo.currentStageIndex] && wo.stages[wo.currentStageIndex].applicable)
+        ? wo.stages[wo.currentStageIndex].id
+        : (prod.activeStages[0] || 1);
+
+      logStageSel.innerHTML = wo.stages.map(st =>
+        `<option value="${st.id}" ${st.id === defaultStageId ? 'selected' : ''} ${!st.applicable ? 'disabled' : ''}>
+          Stage ${st.id}: ${st.name} ${!st.applicable ? '(N/A)' : ''}
+        </option>`
+      ).join('');
+
+      document.getElementById('log-machine-select').value = wo.machineId;
+      prefillStageForm();
+    }
+
+    function focusStageInLogger(stageId) {
+      const sel = document.getElementById('log-stage-select');
+      const opt = Array.from(sel.options).find(o => Number(o.value) === stageId && !o.disabled);
+      if (opt) {
+        sel.value = String(stageId);
+        prefillStageForm();
+        showToast(`Selected Stage ${stageId} in logger.`, 'info');
+      }
+    }
+
+    function prefillStageForm() {
+      const wo = appState.workOrders.find(w => w.woNumber === appState.selectedWoId);
+      if (!wo) return;
+      const stageId = Number(document.getElementById('log-stage-select').value);
+      const st = wo.stages.find(s => s.id === stageId);
+      if (!st) return;
+
+      document.getElementById('stage-logger-pe-code').textContent = `${st.peCode} • ${wo.batchNumber}`;
+      const suggestedIn = st.inQty > 0 ? st.inQty : Math.max(100, wo.requiredQty - wo.completedQty);
+      const suggestedOut = st.outQty > 0 ? st.outQty : Math.round(suggestedIn * 0.97);
+      document.getElementById('log-input-qty').value = suggestedIn;
+      document.getElementById('log-output-qty').value = suggestedOut;
+      document.getElementById('log-rejected-qty').value = st.rejQty || 0;
+      document.getElementById('log-wastage-qty').value = st.wasteQty || 0;
+    }
+
+    function submitStageLog(e) {
+      e.preventDefault();
+      const wo = appState.workOrders.find(w => w.woNumber === appState.selectedWoId);
+      if (!wo) return;
+
+      const stageId = Number(document.getElementById('log-stage-select').value);
+      const stIdx = wo.stages.findIndex(s => s.id === stageId);
+      if (stIdx < 0) return;
+
+      const inQty = Number(document.getElementById('log-input-qty').value) || 0;
+      const outQty = Number(document.getElementById('log-output-qty').value) || 0;
+      const rejQty = Number(document.getElementById('log-rejected-qty').value) || 0;
+      const wasteQty = Number(document.getElementById('log-wastage-qty').value) || 0;
+      const machineId = document.getElementById('log-machine-select').value;
+      const operator = document.getElementById('log-operator').value.trim() || 'Operator';
+      const shift = document.getElementById('log-shift').value;
+      const durHrs = Number(document.getElementById('log-duration-hrs').value) || 1;
+      const qcOk = document.getElementById('log-qc-approved').checked;
+
+      const st = wo.stages[stIdx];
+      st.inQty = inQty;
+      st.outQty = outQty;
+      st.rejQty = rejQty;
+      st.wasteQty = wasteQty;
+      st.status = qcOk ? 'Completed' : 'Pending';
+      st.approved = qcOk;
+
+      wo.machineId = machineId;
+      wo.operator = operator;
+      wo.shift = shift;
+      wo.wastageQty = Number((wo.wastageQty + wasteQty + rejQty).toFixed(1));
+      wo.labourCost += Math.round(durHrs * 145);
+      const mach = machinesMaster.find(m => m.id === machineId);
+      wo.machineCost += Math.round(durHrs * (mach ? mach.hourlyCost : 500));
+
+      // Log wastage entry if wastage > 0
+      if (wasteQty > 0) {
+        const prod = productsMaster.find(p => p.code === wo.productCode) || productsMaster[0];
+        appState.wastageLogs.unshift({
+          id: `SKP-WST-2026-000${44 + appState.wastageLogs.length}`,
+          woNumber: wo.woNumber,
+          stageName: st.name,
+          category: 'Process Wastage',
+          scrapType: 'Reusable Scrap (Granule/Trim Regrind)',
+          inputQty: inQty || 1,
+          wastageQty: wasteQty,
+          ratePerUnit: prod.stdCost
+        });
+      }
+
+      // Advance to next applicable stage or complete Finished Goods
+      const nextApplicableIdx = wo.stages.findIndex((s, i) => i > stIdx && s.applicable);
+      if (qcOk && nextApplicableIdx !== -1) {
+        wo.currentStageIndex = nextApplicableIdx;
+        wo.stages[nextApplicableIdx].inQty = outQty;
+        wo.stages[nextApplicableIdx].status = 'In Progress';
+        wo.completedQty = Math.min(wo.requiredQty, Math.max(wo.completedQty, outQty));
+        wo.status = stageId === 9 ? 'Quality Inspection' : 'In Progress';
+        showToast(`Stage ${stageId} (${st.short}) logged. Next stage ${wo.stages[nextApplicableIdx].id} received ${formatNum(outQty)} units.`, 'success');
+      } else if (qcOk && nextApplicableIdx === -1) {
+        // Final stage completed -> auto-post to Finished Goods
+        wo.currentStageIndex = stIdx;
+        wo.completedQty = Math.min(wo.requiredQty, outQty > 0 ? outQty : wo.requiredQty);
+        wo.status = 'Completed';
+        const prod = productsMaster.find(p => p.code === wo.productCode) || productsMaster[0];
+        const fgUnits = wo.completedQty;
+        appState.finishedGoodsReadyQty += fgUnits;
+        appState.finishedGoodsValueInr += Math.round(fgUnits * prod.unitPrice);
+        appState.completedTodayQty += fgUnits;
+        showToast(`Work Order ${wo.woNumber} completed! ${formatNum(fgUnits)} units posted to Finished Goods.`, 'success');
+      } else {
+        wo.status = 'Rework Required';
+        appState.qualityPendingCount += 1;
+        showToast(`Stage ${stageId} marked Rework Required due to pending QC approval.`, 'warn');
+      }
+
+      renderAll();
+    }
+
+    // =========================================================================
+    // 6. TAB 3: RAW MATERIAL CONSUMPTION & WASTAGE AUTOMATION
+    // =========================================================================
+    function recalculateMaterialSim() {
+      const rmCode = document.getElementById('calc-rm-select').value;
+      const rm = rawMaterialsMaster.find(r => r.code === rmCode) || rawMaterialsMaster[0];
+      const stdQty = Number(document.getElementById('calc-std-qty').value) || 0;
+      const opening = Number(document.getElementById('calc-opening-qty').value) || 0;
+      const additional = Number(document.getElementById('calc-additional-qty').value) || 0;
+      const returned = Number(document.getElementById('calc-returned-qty').value) || 0;
+      const wastage = Number(document.getElementById('calc-wastage-qty').value) || 0;
+
+      // Formula: Material Consumed = Opening Issued + Additional Issued - Unused Returned
+      const consumed = Math.max(0, opening + additional - returned);
+      const totalInputForWastage = opening + additional;
+      const wastagePct = totalInputForWastage > 0 ? ((wastage / totalInputForWastage) * 100).toFixed(2) : '0.00';
+      const varianceKg = consumed - stdQty;
+      const actualCost = consumed * rm.ratePerKg;
+      const varianceCost = varianceKg * rm.ratePerKg;
+
+      const excessAlert = varianceKg > 0;
+      document.getElementById('calc-results-box').innerHTML = `
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+          <span class="text-xs font-mono text-slate-400">CONSUMED = OPENING + ADDL − RETURNED</span>
+          <span class="text-xs font-semibold px-2 py-0.5 rounded ${excessAlert ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}">
+            ${excessAlert ? 'EXCESS CONSUMPTION ALERT' : 'WITHIN BOM STANDARD'}
+          </span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+          <div>
+            <p class="text-[11px] text-slate-400">Consumed Qty</p>
+            <p class="text-base font-bold text-white">${formatNum(consumed)} kg</p>
+          </div>
+          <div>
+            <p class="text-[11px] text-slate-400">BOM Variance</p>
+            <p class="text-base font-bold ${varianceKg > 0 ? 'text-rose-400' : 'text-emerald-400'}">${varianceKg >= 0 ? '+' : ''}${formatNum(varianceKg)} kg</p>
+          </div>
+          <div>
+            <p class="text-[11px] text-slate-400">Wastage %</p>
+            <p class="text-base font-bold text-amber-300">${wastagePct}%</p>
+          </div>
+          <div>
+            <p class="text-[11px] text-slate-400">Material Cost (₹)</p>
+            <p class="text-base font-bold text-cyan-300">${formatINR(actualCost)}</p>
+          </div>
+        </div>
+        <p class="text-[11px] text-slate-400 tabular-nums">
+          Variance Financial Impact: <span class="font-semibold text-slate-200">${varianceCost >= 0 ? '+' : ''}${formatINR(varianceCost)}</span> @ ${formatINR(rm.ratePerKg)}/kg (${rm.supplier})
+        </p>
+      `;
+    }
+
+    function commitMaterialIssueToLedger() {
+      const rmCode = document.getElementById('calc-rm-select').value;
+      const rm = rawMaterialsMaster.find(r => r.code === rmCode);
+      if (!rm) return;
+
+      const opening = Number(document.getElementById('calc-opening-qty').value) || 0;
+      const additional = Number(document.getElementById('calc-additional-qty').value) || 0;
+      const returned = Number(document.getElementById('calc-returned-qty').value) || 0;
+      const wastage = Number(document.getElementById('calc-wastage-qty').value) || 0;
+      const scrapType = document.getElementById('calc-scrap-type').value;
+
+      const consumed = Math.max(0, opening + additional - returned);
+      rm.stockKg = Math.max(0, Number((rm.stockKg - consumed + returned).toFixed(1)));
+
+      if (appState.workOrders[0]) {
+        appState.workOrders[0].rmConsumedKg = Number((appState.workOrders[0].rmConsumedKg + consumed).toFixed(1));
+      }
+
+      if (wastage > 0) {
+        appState.wastageLogs.unshift({
+          id: `SKP-WST-2026-000${44 + appState.wastageLogs.length}`,
+          woNumber: appState.workOrders[0] ? appState.workOrders[0].woNumber : 'SKP-WO-2026-00101',
+          stageName: 'Raw Material Preparation',
+          category: 'Material Wastage',
+          scrapType,
+          inputQty: Math.max(1, opening + additional),
+          wastageQty: wastage,
+          ratePerUnit: rm.ratePerKg
+        });
+      }
+
+      showToast(`Posted ${formatNum(consumed)} kg consumption for ${rm.code} and updated warehouse stock.`, 'success');
+      renderMaterialsAndWastage();
+      renderDashboard();
+    }
+
+    function renderMaterialsAndWastage() {
+      recalculateMaterialSim();
+
+      const rmTbody = document.getElementById('rm-master-tbody');
+      const lowStockItems = [];
+
+      rmTbody.innerHTML = rawMaterialsMaster.map(rm => {
+        const isLow = rm.stockKg < rm.minStockKg;
+        if (isLow) lowStockItems.push(`${rm.code} (${rm.name}) below min ${formatNum(rm.minStockKg)} kg`);
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="py-2.5 px-3">
+              <div class="font-mono font-semibold text-slate-800">${rm.code}</div>
+              <div class="font-medium text-slate-900">${rm.name}</div>
+            </td>
+            <td class="py-2.5 px-3 text-slate-600">
+              <div>${rm.spec}</div>
+              <div class="text-[11px] text-slate-400">${rm.supplier}</div>
+            </td>
+            <td class="py-2.5 px-3 text-right font-mono font-bold tabular-nums">${formatNum(rm.stockKg)} kg</td>
+            <td class="py-2.5 px-3 text-right font-mono tabular-nums">${formatINR(rm.ratePerKg)}</td>
+            <td class="py-2.5 px-3">
+              <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${isLow ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'}">
+                ${isLow ? 'Low Stock PR' : 'OK'}
+              </span>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      document.getElementById('material-alerts-banner').innerHTML = lowStockItems.length
+        ? `<span class="font-bold">Automated Purchase Requisition Alerts:</span> ${lowStockItems.join(' • ')}`
+        : `<span class="font-bold text-emerald-800">All Raw Material Batches Healthy:</span> Above minimum reorder levels at Shapar warehouse.`;
+
+      // Wastage Ledger
+      let totalWasteCost = 0;
+      const wasteTbody = document.getElementById('wastage-ledger-tbody');
+      wasteTbody.innerHTML = appState.wastageLogs.map(w => {
+        const pct = ((w.wastageQty / (w.inputQty || 1)) * 100).toFixed(2);
+        const cost = Math.round(w.wastageQty * w.ratePerUnit);
+        totalWasteCost += cost;
+        const isReusable = w.scrapType.startsWith('Reusable');
+
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="py-3 px-4">
+              <div class="font-mono font-semibold text-slate-900 text-xs">${w.id}</div>
+              <div class="font-mono text-[11px] text-blue-700">${w.woNumber}</div>
+            </td>
+            <td class="py-3 px-4">
+              <div class="font-medium text-slate-900">${w.stageName}</div>
+              <div class="text-xs text-slate-500">${w.category}</div>
+            </td>
+            <td class="py-3 px-4">
+              <span class="text-xs font-medium px-2.5 py-0.5 rounded-full ${isReusable ? 'bg-sky-50 text-sky-800 border border-sky-200' : 'bg-rose-50 text-rose-800 border border-rose-200'}">
+                ${w.scrapType}
+              </span>
+            </td>
+            <td class="py-3 px-4 text-right tabular-nums">${formatNum(w.inputQty)}</td>
+            <td class="py-3 px-4 text-right tabular-nums font-bold text-rose-700">${formatNum(w.wastageQty)}</td>
+            <td class="py-3 px-4 text-right tabular-nums font-semibold">${pct}%</td>
+            <td class="py-3 px-4 text-right tabular-nums font-bold text-slate-900">${formatINR(cost)}</td>
+          </tr>
+        `;
+      }).join('');
+
+      document.getElementById('total-wastage-cost-badge').textContent = `Total Wastage Cost: ${formatINR(totalWasteCost)}`;
+    }
+
+    // =========================================================================
+    // 7. TAB 4: MACHINES, COSTING & FINANCIAL YEAR ANALYTICS
+    // =========================================================================
+    function toggleMachineStatus(machineId) {
+      const m = machinesMaster.find(item => item.id === machineId);
+      if (!m) return;
+      const order = ['Running', 'Idle', 'Maintenance'];
+      m.status = order[(order.indexOf(m.status) + 1) % order.length];
+      m.utilization = m.status === 'Running' ? 85 : m.status === 'Idle' ? 55 : 25;
+      showToast(`${m.id} switched to ${m.status}.`, 'info');
+      renderMachinesAndCosting();
+      renderDashboard();
+    }
+
+    function renderMachinesAndCosting() {
+      // Machine Cards
+      const grid = document.getElementById('machine-cards-grid');
+      grid.innerHTML = machinesMaster.map(m => {
+        const badgeStyle = m.status === 'Running'
+          ? 'bg-emerald-100 text-emerald-800'
+          : m.status === 'Idle'
+            ? 'bg-amber-100 text-amber-800'
+            : 'bg-rose-100 text-rose-800';
+
+        return `
+          <div class="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between space-y-3">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <span class="text-xs font-mono font-bold text-slate-600">${m.id}</span>
+                <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${badgeStyle}">${m.status}</span>
+              </div>
+              <h4 class="text-sm font-bold text-slate-900">${m.name}</h4>
+              <p class="text-xs text-slate-500 mt-0.5">${m.category} • Speed: <span class="font-mono text-slate-700">${m.speed}</span></p>
+            </div>
+
+            <div class="space-y-1.5 text-xs tabular-nums">
+              <div class="flex justify-between text-slate-700">
+                <span>Utilization</span>
+                <span class="font-bold">${m.utilization}%</span>
+              </div>
+              <div class="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                <div class="bg-blue-600 h-2 rounded-full" style="width:${m.utilization}%"></div>
+              </div>
+              <div class="flex justify-between text-slate-500 pt-1">
+                <span>Downtime: ${m.downtimeHrs} hrs</span>
+                <span>Maint: ${m.nextMaintenance}</span>
+              </div>
+              <div class="flex justify-between text-slate-500">
+                <span>Power: ${m.powerKw} kW</span>
+                <span>Rate: ${formatINR(m.hourlyCost)}/hr</span>
+              </div>
+            </div>
+
+            <button onclick="toggleMachineStatus('${m.id}')" class="w-full py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 transition cursor-pointer">
+              Cycle Status (PLC / Manual)
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      // Costing WO selector
+      const costSelect = document.getElementById('costing-wo-select');
+      const currentSelected = costSelect.value || (appState.workOrders[0] && appState.workOrders[0].woNumber);
+      costSelect.innerHTML = appState.workOrders.map(w =>
+        `<option value="${w.woNumber}" ${w.woNumber === currentSelected ? 'selected' : ''}>${w.woNumber} (${w.batchNumber})</option>`
+      ).join('');
+
+      renderCostingSection();
+      renderFyComparison();
+    }
+
+    function renderCostingSection() {
+      const woNum = document.getElementById('costing-wo-select').value;
+      const wo = appState.workOrders.find(w => w.woNumber === woNum) || appState.workOrders[0];
+      if (!wo) return;
+
+      const prod = productsMaster.find(p => p.code === wo.productCode) || productsMaster[0];
+      const rm = rawMaterialsMaster.find(r => r.code === prod.rmCode) || rawMaterialsMaster[0];
+
+      const rmCost = Math.round(wo.rmConsumedKg * rm.ratePerKg);
+      const totalCost = rmCost + wo.labourCost + wo.machineCost + wo.overheadCost;
+      const activeUnits = Math.max(1, wo.completedQty || wo.requiredQty);
+      const costPerUnit = totalCost / activeUnits;
+      const revenue = activeUnits * prod.unitPrice;
+      const grossProfit = revenue - totalCost;
+      const grossMarginPct = revenue > 0 ? ((grossProfit / revenue) * 100).toFixed(1) : '0.0';
+
+      document.getElementById('costing-breakdown-grid').innerHTML = `
+        <div class="rounded-xl border border-slate-200 p-4 space-y-2 text-xs sm:text-sm">
+          <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Cost Components (₹)</p>
+          <div class="flex justify-between tabular-nums"><span>Raw Material (${formatNum(wo.rmConsumedKg)} kg)</span><span class="font-semibold">${formatINR(rmCost)}</span></div>
+          <div class="flex justify-between tabular-nums"><span>Direct & Shift Labour</span><span class="font-semibold">${formatINR(wo.labourCost)}</span></div>
+          <div class="flex justify-between tabular-nums"><span>Machine & Power (${wo.machineId})</span><span class="font-semibold">${formatINR(wo.machineCost)}</span></div>
+          <div class="flex justify-between tabular-nums"><span>Factory Overheads & Packing</span><span class="font-semibold">${formatINR(wo.overheadCost)}</span></div>
+          <div class="flex justify-between tabular-nums pt-2 border-t border-slate-200 font-bold text-slate-900">
+            <span>Total Batch Cost</span><span>${formatINR(totalCost)}</span>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 p-4 space-y-2 text-xs sm:text-sm">
+          <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Unit Economics & Variance</p>
+          <div class="flex justify-between tabular-nums"><span>Actual Cost / Unit</span><span class="font-bold text-blue-700">${formatINR(costPerUnit)}</span></div>
+          <div class="flex justify-between tabular-nums"><span>Standard BOM Cost / Unit</span><span class="font-semibold">${formatINR(prod.stdCost)}</span></div>
+          <div class="flex justify-between tabular-nums"><span>Selling Price / Unit</span><span class="font-semibold">${formatINR(prod.unitPrice)}</span></div>
+          <div class="flex justify-between tabular-nums"><span>Wastage Units Logged</span><span class="font-semibold text-rose-700">${formatNum(wo.wastageQty)}</span></div>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-900 text-white p-4 flex flex-col justify-between space-y-2">
+          <div>
+            <p class="text-xs font-mono uppercase tracking-wider text-amber-300">Order Profitability</p>
+            <p class="text-2xl font-extrabold mt-1 tabular-nums">${grossMarginPct}% <span class="text-xs font-normal text-slate-300">Gross Margin</span></p>
+          </div>
+          <div class="text-xs space-y-1 tabular-nums border-t border-slate-800 pt-2">
+            <div class="flex justify-between"><span class="text-slate-400">Order Value:</span><span>${formatINR(revenue)}</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Gross Profit:</span><span class="text-emerald-400 font-bold">${formatINR(grossProfit)}</span></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFyComparison() {
+      const fy24 = financialYearsData[0];
+      const fy25 = financialYearsData[1];
+      const fy26 = financialYearsData[2];
+
+      const rows = [
+        { label: 'Production Work Orders', v24: fy24.totalOrders, v25: fy25.totalOrders, v26: fy26.totalOrders, trend: '+28.2%' },
+        { label: 'Manufacturing Volume', v24: fy24.productionVolume, v25: fy25.productionVolume, v26: fy26.productionVolume, trend: '+34.9%' },
+        { label: 'Raw Material Cost (₹)', v24: formatINR(fy24.rmCost), v25: formatINR(fy25.rmCost), v26: formatINR(fy26.rmCost), trend: '+29.8%' },
+        { label: 'Wastage %', v24: `${fy24.wastagePct}%`, v25: `${fy25.wastagePct}%`, v26: `${fy26.wastagePct}%`, trend: '-0.7% pts' },
+        { label: 'Machine Utilization %', v24: `${fy24.machineUtil}%`, v25: `${fy25.machineUtil}%`, v26: `${fy26.machineUtil}%`, trend: '+6.7% pts' },
+        { label: 'Gross Margin %', v24: `${fy24.grossMarginPct}%`, v25: `${fy25.grossMarginPct}%`, v26: `${fy26.grossMarginPct}%`, trend: '+3.6% pts' },
+        { label: 'Annual Profit (₹)', v24: formatINR(fy24.netProfit), v25: formatINR(fy25.netProfit), v26: formatINR(fy26.netProfit), trend: '+49.9%' }
+      ];
+
+      document.getElementById('fy-comparison-tbody').innerHTML = rows.map(r => `
+        <tr class="hover:bg-slate-50">
+          <td class="py-3 px-4 font-semibold text-slate-900">${r.label}</td>
+          <td class="py-3 px-4 text-right tabular-nums text-slate-600">${r.v24}</td>
+          <td class="py-3 px-4 text-right tabular-nums text-slate-800 font-medium">${r.v25}</td>
+          <td class="py-3 px-4 text-right tabular-nums font-bold text-blue-700">${r.v26}</td>
+          <td class="py-3 px-4 text-right font-mono text-xs font-semibold text-emerald-700">${r.trend}</td>
+        </tr>
+      `).join('');
+    }
+
+    // =========================================================================
+    // 8. NEW WORK ORDER MODAL & CREATION
+    // =========================================================================
+    function openNewWorkOrderModal() {
+      document.getElementById('new-wo-modal').classList.remove('hidden');
+    }
+
+    function closeNewWorkOrderModal() {
+      document.getElementById('new-wo-modal').classList.add('hidden');
+    }
+
+    function createNewWorkOrder(e) {
+      e.preventDefault();
+      appState.woSequence += 1;
+      const seqStr = String(appState.woSequence).padStart(5, '0');
+      const woNumber = `SKP-WO-2026-${seqStr}`;
+      const batchNumber = `SKP-BAT-2026-${seqStr}`;
+
+      const customer = document.getElementById('nwo-customer').value.trim();
+      const soRef = document.getElementById('nwo-so-ref').value.trim();
+      const productCode = document.getElementById('nwo-product-select').value;
+      const requiredQty = Number(document.getElementById('nwo-qty').value) || 5000;
+      const machineId = document.getElementById('nwo-machine-select').value;
+      const shift = document.getElementById('nwo-shift-select').value;
+      const priority = document.getElementById('nwo-priority-select').value;
+      const supervisor = document.getElementById('nwo-supervisor').value.trim();
+
+      const prod = productsMaster.find(p => p.code === productCode) || productsMaster[0];
+      const rm = rawMaterialsMaster.find(r => r.code === prod.rmCode);
+      const neededKg = requiredQty * prod.stdMatKgPerUnit;
+      const hasStock = rm ? rm.stockKg >= neededKg : true;
+
+      const newWo = {
+        woNumber,
+        batchNumber,
+        customer,
+        soRef,
+        productCode,
+        requiredQty,
+        completedQty: 0,
+        currentStageIndex: 0,
+        machineId,
+        shift,
+        operator: 'Suresh Makwana',
+        supervisor,
+        status: hasStock ? 'Ready for Production' : 'Material Pending',
+        priority,
+        rmConsumedKg: 0,
+        wastageQty: 0,
+        labourCost: 8500,
+        machineCost: 6200,
+        overheadCost: 4500,
+        stages: buildInitialStages(productCode, 0, requiredQty, 0)
+      };
+
+      appState.workOrders.unshift(newWo);
+      appState.selectedWoId = woNumber;
+      closeNewWorkOrderModal();
+      showToast(`Created ${woNumber} (${batchNumber}) — Status: ${newWo.status}.`, hasStock ? 'success' : 'warn');
+      renderAll();
+    }
+
+    // =========================================================================
+    // 9. MASTER RENDER & STARTUP
+    // =========================================================================
+    function renderAll() {
+      renderDashboard();
+      renderMES();
+      renderMaterialsAndWastage();
+      renderMachinesAndCosting();
+    }
+
+    document.getElementById('global-fy-select').addEventListener('change', (e) => {
+      appState.selectedFy = e.target.value;
+      showToast(`Viewing manufacturing records for ${appState.selectedFy}. Historical years preserved.`, 'info');
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      populateStaticSelects();
+      renderAll();
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "Sky King Packing — Manufacturing ERP",
+  "description": "Manufacturing Automation ERP with 10-stage MES pipeline, MRP material planning, wastage tracking, machine monitoring, and browser persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
