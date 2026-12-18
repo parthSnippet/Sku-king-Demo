@@ -5,10 +5,12 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Layers,
   Search,
   Upload,
 } from 'lucide-react';
 import { CellColorKey } from '../components/CellColorKey';
+import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
 import {
   formatDateDDMMMYYYY,
@@ -22,8 +24,10 @@ import {
 } from '../utils/lotEngine';
 
 export function ProductionDashboard() {
+  const { user } = useAuth();
   const {
     state,
+    setActiveTab,
     openMesForWorkOrder,
     openMoveModal,
     reconciliationAudit,
@@ -31,6 +35,8 @@ export function ProductionDashboard() {
     importErpJson,
     addToast,
   } = useErp();
+
+  const canManageProducts = user?.role === 'Admin' || user?.role === 'Supervisor';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -196,6 +202,16 @@ export function ProductionDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {canManageProducts && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('products')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-semibold text-blue-800 cursor-pointer whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Add / Setup Products</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExport}
@@ -223,14 +239,11 @@ export function ProductionDashboard() {
         </div>
       </div>
 
-      {/* Cell Colour Key */}
-      <CellColorKey />
-
       {/* KPI Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-2">
-          <p className="text-xs font-semibold text-slate-500">
-            Orders & Final-Op Output ({state.selectedFy})
+        <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-1.5">
+          <p className="text-xs font-medium text-slate-500">
+            Orders & Output ({state.selectedFy})
           </p>
           <p className="text-2xl font-bold text-slate-900 tabular-nums">
             {kpis.activeOrders}{' '}
@@ -238,20 +251,20 @@ export function ProductionDashboard() {
               active / {kpis.totalOrders} total
             </span>
           </p>
-          <p className="text-xs font-mono text-amber-900 bg-amber-50/70 rounded px-2 py-1 inline-block tabular-nums">
+          <p className="text-xs font-mono text-slate-600 tabular-nums">
             Delivered FG: {formatQty(kpis.totalDeliveredPcs, 'pcs')} / {formatQty(kpis.totalRequiredPcs, 'pcs')} pcs
           </p>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-2">
-          <p className="text-xs font-semibold text-slate-500">
-            Active WIP Value (Excl. FG & Scrap)
+        <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-1.5">
+          <p className="text-xs font-medium text-slate-500">
+            Active WIP Value
           </p>
           <p className="text-2xl font-bold text-slate-900 tabular-nums">
             {formatINR(kpis.totalWipValue)}
           </p>
-          <p className="text-xs font-mono text-amber-900 bg-amber-50/70 rounded px-2 py-1 inline-block tabular-nums">
-            FG Value Delivered: {formatINR(kpis.fgValue)}
+          <p className="text-xs font-mono text-slate-600 tabular-nums">
+            FG Delivered: {formatINR(kpis.fgValue)} · Excl. scrap
           </p>
         </div>
 
@@ -308,9 +321,9 @@ export function ProductionDashboard() {
             <h3 className="text-base font-bold text-slate-900">
               Work Orders — {state.selectedFy}
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Completion % reflects only lots cleared through the final routing operation.
-            </p>
+            <div className="mt-1">
+              <CellColorKey compact />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">

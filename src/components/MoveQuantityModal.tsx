@@ -51,6 +51,7 @@ export function MoveQuantityModal() {
   const [breakdownTouched, setBreakdownTouched] = useState(false);
   const [actualCycleSec, setActualCycleSec] = useState<number>(10);
   const [actualSetupMin, setActualSetupMin] = useState<number>(15);
+  const [manpowerActual, setManpowerActual] = useState<number>(1);
   const [workCentre, setWorkCentre] = useState<string>('');
   const [operator, setOperator] = useState<string>('');
   const [approvedBy, setApprovedBy] = useState<string>('');
@@ -81,6 +82,7 @@ export function MoveQuantityModal() {
       const currStep = wo.routing.find((r) => r.seqNo === preferred.lot.currentOpSeq) || wo.routing[0];
       setActualCycleSec(currStep ? currStep.cycleTimePerPcSec : 10);
       setActualSetupMin(currStep ? currStep.setupTimeMin : 15);
+      setManpowerActual(currStep?.manpowerCount || 1);
       setWorkCentre(currStep ? currStep.workCentre : wo.machineId);
     }
     setOperator(user?.displayName || wo.operator);
@@ -107,6 +109,7 @@ export function MoveQuantityModal() {
     if (currStep) {
       setActualCycleSec(currStep.cycleTimePerPcSec);
       setActualSetupMin(currStep.setupTimeMin);
+      setManpowerActual(currStep.manpowerCount || 1);
       setWorkCentre(currStep.workCentre);
     }
   };
@@ -175,6 +178,7 @@ export function MoveQuantityModal() {
       qtyRework: moveMode === 'return' ? 0 : qtyRework,
       actualCycleSec,
       actualSetupMin,
+      manpowerActual,
       workCentre,
       operator,
       approvedBy,
@@ -429,10 +433,10 @@ export function MoveQuantityModal() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <div>
                 <label htmlFor="mv-cycle" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Actual Cycle (sec/pc)
+                  Cycle (sec/pc)
                 </label>
                 <input
                   id="mv-cycle"
@@ -441,14 +445,14 @@ export function MoveQuantityModal() {
                   step={0.5}
                   value={actualCycleSec}
                   onChange={(e) => setActualCycleSec(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
                     'user'
                   )}`}
                 />
               </div>
               <div>
                 <label htmlFor="mv-setup" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Actual Setup (min)
+                  Setup (min)
                 </label>
                 <input
                   id="mv-setup"
@@ -457,7 +461,23 @@ export function MoveQuantityModal() {
                   step={1}
                   value={actualSetupMin}
                   onChange={(e) => setActualSetupMin(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                    'user'
+                  )}`}
+                />
+              </div>
+              <div>
+                <label htmlFor="mv-manpower" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Workers
+                </label>
+                <input
+                  id="mv-manpower"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={manpowerActual}
+                  onChange={(e) => setManpowerActual(Number(e.target.value))}
+                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
                     'user'
                   )}`}
                 />
@@ -471,12 +491,12 @@ export function MoveQuantityModal() {
                   type="text"
                   value={workCentre}
                   onChange={(e) => setWorkCentre(e.target.value)}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
                     'user'
                   )}`}
                 />
               </div>
-              <div>
+              <div className="col-span-2 sm:col-span-1">
                 <label htmlFor="mv-op-name" className="block text-xs font-semibold text-slate-700 mb-1">
                   Operator
                 </label>
@@ -486,7 +506,7 @@ export function MoveQuantityModal() {
                   value={operator}
                   onChange={(e) => setOperator(e.target.value)}
                   required
-                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  className={`w-full rounded-lg border px-2.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
                     'user'
                   )}`}
                 />
