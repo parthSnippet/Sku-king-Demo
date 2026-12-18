@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   Factory,
   Info,
   LayoutDashboard,
@@ -9,13 +10,16 @@ import {
   PackageCheck,
   Plus,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   TriangleAlert,
+  Upload,
   Workflow,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
+import { formatQty } from '../data/initialErpData';
 import { ErpTab, UserRole } from '../types/erp';
 
 const NAV_ITEMS: Array<{
@@ -28,28 +32,28 @@ const NAV_ITEMS: Array<{
   {
     id: 'dashboard',
     label: 'Production Control',
-    hint: 'Live orders, KPIs & floor status',
+    hint: 'FY KPIs, orders & wastage',
     roles: ['Admin', 'Supervisor', 'Operator'],
     icon: LayoutDashboard,
   },
   {
     id: 'mes',
-    label: '10-Stage MES & MRP',
-    hint: 'Material check & stage runs',
+    label: 'WIP Matrix, Lots & Masters',
+    hint: 'Lot tree, Item, BOM & routing',
     roles: ['Admin', 'Supervisor', 'Operator'],
     icon: Workflow,
   },
   {
     id: 'materials',
-    label: 'Materials & Wastage',
-    hint: 'Consumption, stock & scrap',
+    label: 'Materials & 3-Bucket Stock',
+    hint: 'Free, allocated, WIP & scrap',
     roles: ['Admin', 'Supervisor'],
     icon: PackageCheck,
   },
   {
     id: 'machines-costing',
     label: 'Machines & Costing',
-    hint: 'Floor machines & FY profit',
+    hint: 'Maintenance, cycle & FY P&L',
     roles: ['Admin', 'Supervisor'],
     icon: Factory,
   },
@@ -72,12 +76,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
     setIsNewOrderModalOpen,
     toasts,
     dismissToast,
+    reconciliationAudit,
+    exportErpJson,
+    importErpJson,
     resetErpData,
+    addToast,
     lastSavedAt,
   } = useErp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const role: UserRole = user?.role || 'Operator';
   const visibleNavItems = NAV_ITEMS.filter((item) => item.roles.includes(role));
@@ -94,12 +103,43 @@ export function Layout({ children }: { children: React.ReactNode }) {
     setConfirmReset(false);
   };
 
+  const handleExportJson = () => {
+    try {
+      const jsonText = exportErpJson();
+      const blob = new Blob([jsonText], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sky-king-erp-backup-${state.selectedFy.replace(/\s+/g, '-').toLowerCase()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      addToast('Exported ERP data backup JSON file.', 'success');
+    } catch {
+      addToast('Could not export JSON backup in this browser.', 'error');
+    }
+  };
+
+  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        importErpJson(reader.result);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
       {/* Mobile Sidebar Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-sm lg:hidden"
           onClick={() => setMobileMenuOpen(false)}
           aria-hidden="true"
         />
@@ -112,7 +152,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
         }`}
       >
         <div className="p-5 space-y-6 overflow-y-auto">
-          {/* Brand Header */}
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-lg bg-amber-500 text-slate-950 font-extrabold flex items-center justify-center text-sm shrink-0">
@@ -135,7 +174,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
             </button>
           </div>
 
-          {/* Primary Navigation */}
           <nav aria-label="ERP Sections" className="space-y-1.5">
             <p className="px-3 text-xs font-medium text-slate-400 mb-2">Workspace Modules</p>
             {visibleNavItems.map((item) => {
@@ -172,7 +210,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             })}
           </nav>
 
-          {/* Financial Year Quick Switcher (Mobile convenience) */}
+          {/* Financial Year Quick Switcher (Mobile) */}
           <div className="sm:hidden pt-4 border-t border-slate-800 space-y-2">
             <label htmlFor="mobile-fy-select" className="block text-xs font-medium text-slate-400">
               Financial Year
@@ -188,9 +226,40 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <option value="FY 2024-25">FY 2024-25</option>
             </select>
           </div>
+
+          {/* Explicit Export JSON / Import JSON Backup Controls */}
+          <div className="pt-4 border-t border-slate-800 space-y-2">
+            <p className="px-1 text-xs font-medium text-slate-400">Snapshot Backup</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import JSON</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportFile}
+                className="hidden"
+                aria-label="Import ERP JSON backup"
+              />
+            </div>
+          </div>
         </div>
 
-        {/* Sidebar Footer: Active Signed-in User, Sign Out, Browser Storage & Reset */}
+        {/* Sidebar Footer */}
         <div className="p-4 border-t border-slate-800 bg-slate-950/40 space-y-3 text-xs">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
@@ -223,7 +292,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset Demo Data</span>
+                  <span>Reset Seed Data</span>
                 </button>
               ) : (
                 <div className="flex items-center gap-2">
@@ -249,7 +318,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumb on left, FY + 1 Primary CTA on right */}
         <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
@@ -304,12 +372,37 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        {/* Page Body */}
+        {/* Global Loud Red Lot Reconciliation Violation Banner (Rule 3) */}
+        {!reconciliationAudit.allValid && (
+          <div
+            role="alert"
+            className="bg-rose-700 text-white border-b-2 border-rose-900 px-4 sm:px-6 lg:px-8 py-3"
+          >
+            <div className="max-w-[1440px] mx-auto flex items-start gap-3">
+              <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs sm:text-sm">
+                <p className="font-bold">
+                  LOT RECONCILIATION ALERT: Free + WIP + Scrap + Delivered + Returned does not match Original Lot Quantity!
+                </p>
+                <ul className="list-disc pl-5 font-mono text-xs space-y-0.5">
+                  {reconciliationAudit.violations.map((v) => (
+                    <li key={v.rootLotId}>
+                      Lot {v.rootLotId} ({v.woNo} / {v.itemCode}): accounted{' '}
+                      {formatQty(v.accountedTotal, v.uom)} {v.uom} vs original{' '}
+                      {formatQty(v.originalQty, v.uom)} {v.uom} (diff {v.diff})
+                      {v.rule1Violation ? ` — ${v.rule1Violation}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        )}
+
         <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
           {children}
         </main>
 
-        {/* Clean Footer */}
         <footer className="border-t border-slate-200 bg-white mt-auto">
           <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <p>
@@ -328,21 +421,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
         className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none"
       >
         {toasts.map((toast) => {
-          const styleMap = {
+          const styleMap: Record<typeof toast.type, string> = {
             success: 'bg-emerald-950 text-emerald-50 border-emerald-800',
             warn: 'bg-amber-950 text-amber-50 border-amber-800',
+            error: 'bg-rose-950 text-rose-50 border-rose-700',
             info: 'bg-slate-900 text-slate-50 border-slate-700',
           };
           const Icon =
             toast.type === 'success'
               ? CheckCircle2
-              : toast.type === 'warn'
+              : toast.type === 'warn' || toast.type === 'error'
               ? TriangleAlert
               : Info;
           return (
             <div
               key={toast.id}
-              className={`pointer-events-auto border rounded-xl px-4 py-3 text-xs sm:text-sm shadow-lg flex items-start gap-2.5 ${styleMap[toast.type]}`}
+              className={`pointer-events-auto border rounded-xl px-4 py-3 text-xs sm:text-sm shadow-sm flex items-start gap-2.5 ${styleMap[toast.type]}`}
             >
               <Icon className="w-4 h-4 mt-0.5 shrink-0" />
               <p className="flex-1 leading-snug">{toast.message}</p>

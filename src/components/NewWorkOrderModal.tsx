@@ -1,47 +1,110 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { formatNum, PRODUCTS_MASTER } from '../data/initialErpData';
+import { formatQty, TODAY_ISO } from '../data/initialErpData';
+import { getCellKindStyle, getLatestBomForItem, roundByUom } from '../utils/lotEngine';
 
 export function NewWorkOrderModal() {
   const { state, isNewOrderModalOpen, setIsNewOrderModalOpen, createWorkOrder } = useErp();
 
-  const [customer, setCustomer] = useState('Saurashtra Agro Foods Pvt Ltd');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  const producibleItems = useMemo(
+    () => state.items.filter((it) => it.type === 'finished' || (it.type === 'part' && it.makeOrBuy === 'make')),
+    [state.items]
+  );
+
+  const [customer, setCustomer] = useState('Deccan Precision Buyers');
   const [soRef, setSoRef] = useState('SO-2026-884');
-  const [productCode, setProductCode] = useState(PRODUCTS_MASTER[0].code);
-  const [requiredQty, setRequiredQty] = useState<number>(10000);
+  const [productCode, setProductCode] = useState(producibleItems[0]?.code || 'SKP-ITM-00001');
+  const [requiredQty, setRequiredQty] = useState<number>(1000);
   const [machineId, setMachineId] = useState(state.machines[0]?.id || 'SKP-MJ-2026-01');
   const [shift, setShift] = useState('Shift A (06:00 - 14:00)');
   const [priority, setPriority] = useState<'High (Urgent)' | 'Normal' | 'Low'>('Normal');
-  const [supervisor, setSupervisor] = useState(
-    'Kiran Parmar · Verify 5-ply bursting strength & print register'
+  const [supervisor, setSupervisor] = useState('Kiran Parmar');
+
+  const selectedItem = useMemo(
+    () => producibleItems.find((p) => p.code === productCode) || producibleItems[0],
+    [producibleItems, productCode]
   );
 
-  const mrpPreview = useMemo(() => {
-    const prod = PRODUCTS_MASTER.find((p) => p.code === productCode) || PRODUCTS_MASTER[0];
-    const rm = state.rawMaterials.find((r) => r.code === prod.rmCode);
-    const neededKg = Number(((requiredQty || 0) * prod.stdMatKgPerUnit).toFixed(1));
-    const availableKg = rm ? rm.stockKg : 0;
-    const shortageKg = Math.max(0, Number((neededKg - availableKg).toFixed(1)));
-    return {
-      prod,
-      rmName: rm ? rm.name : prod.rmCode,
-      neededKg,
-      availableKg,
-      shortageKg,
-      isReady: shortageKg === 0,
-    };
-  }, [productCode, requiredQty, state.rawMaterials]);
+  useEffect(() => {
+    if (!isNewOrderModalOpen) return;
+    if (producibleItems.length > 0 && !producibleItems.some((p) => p.code === productCode)) {
+      setProductCode(producibleItems[0].code);
+    }
+  }, [isNewOrderModalOpen, producibleItems, productCode]);
 
-  if (!isNewOrderModalOpen) return null;
+  // Focus trap & Escape-to-close
+  useEffect(() => {
+    if (!isNewOrderModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsNewOrderModalOpen(false);
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isNewOrderModalOpen, setIsNewOrderModalOpen]);
+
+  const mrpPreview = useMemo(() => {
+    if (!selectedItem) {
+      return { lines: [], isReady: true, routingSteps: 0 };
+    }
+    const bom = getLatestBomForItem(selectedItem.code, state.boms, TODAY_ISO);
+    const lines = (bom?.lines || []).map((line) => {
+      const child = state.items.find((i) => i.code === line.childItemCode);
+      const uom = child?.uom || 'pcs';
+      const grossFactor = 1 + (line.scrapPct || 0) / 100;
+      const needed = roundByUom((requiredQty || 0) * line.qtyPer * grossFactor, uom);
+      const available = child ? child.stockFree : 0;
+      const shortage = Math.max(0, roundByUom(needed - available, uom));
+      return {
+        code: line.childItemCode,
+        name: child?.name || line.childItemCode,
+        uom,
+        needed,
+        available,
+        shortage,
+      };
+    });
+    const routingSteps = (state.routings[selectedItem.code] || []).length;
+    return {
+      bomCode: bom?.bomCode || 'No BOM linked',
+      lines,
+      isReady: lines.every((l) => l.shortage <= 0),
+      routingSteps,
+    };
+  }, [selectedItem, requiredQty, state.boms, state.items, state.routings]);
+
+  if (!isNewOrderModalOpen || !selectedItem) return null;
+
+  const qtyStep = selectedItem.uom === 'pcs' ? 1 : 0.1;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     createWorkOrder({
       customer,
       soRef,
-      productCode,
-      requiredQty: Math.max(100, Number(requiredQty) || 1000),
+      productCode: selectedItem.code,
+      requiredQty: Math.max(1, Number(requiredQty) || 1),
       machineId,
       shift,
       priority,
@@ -51,19 +114,22 @@ export function NewWorkOrderModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-wo-title"
     >
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-2xl w-full max-h-[92vh] overflow-y-auto">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-xl border border-slate-200 shadow-sm max-w-2xl w-full max-h-[92vh] overflow-y-auto"
+      >
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-200">
           <div>
             <h2 id="new-wo-title" className="text-lg font-bold text-slate-900">
-              Create Production Work Order
+              Create Production Work Order ({state.selectedFy})
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Automatically assigns batch ID, checks raw material stock (MRP), and sets up the 10-stage workflow.
+              Copies Item Routing Master & BOM parts, initializes tracked Free root lots, and checks MRP stock.
             </p>
           </div>
           <button
@@ -79,104 +145,132 @@ export function NewWorkOrderModal() {
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="nwo-cust" className="block text-xs font-semibold text-slate-700 mb-1">
                 Customer Name
               </label>
               <input
+                id="nwo-cust"
                 type="text"
                 value={customer}
                 onChange={(e) => setCustomer(e.target.value)}
                 required
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  'user'
+                )}`}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="nwo-so" className="block text-xs font-semibold text-slate-700 mb-1">
                 Sales Order Reference
               </label>
               <input
+                id="nwo-so"
                 type="text"
                 value={soRef}
                 onChange={(e) => setSoRef(e.target.value)}
                 required
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`w-full rounded-lg border px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  'user'
+                )}`}
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Product (BOM Linked)
+              <label htmlFor="nwo-item" className="block text-xs font-semibold text-slate-700 mb-1">
+                Item from Item Master (BOM & Routing Linked)
               </label>
               <select
-                value={productCode}
+                id="nwo-item"
+                value={selectedItem.code}
                 onChange={(e) => setProductCode(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  'user'
+                )}`}
               >
-                {PRODUCTS_MASTER.map((p) => (
+                {producibleItems.map((p) => (
                   <option key={p.code} value={p.code}>
-                    {p.code} — {p.name}
+                    {p.code} — {p.name} ({p.uom})
                   </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Required Qty (pcs)
+              <label htmlFor="nwo-qty" className="block text-xs font-semibold text-slate-700 mb-1">
+                Required Qty ({selectedItem.uom})
               </label>
               <input
+                id="nwo-qty"
                 type="number"
-                min={100}
-                step={100}
+                min={qtyStep}
+                step={qtyStep}
                 value={requiredQty}
                 onChange={(e) => setRequiredQty(Number(e.target.value))}
                 required
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  'user'
+                )}`}
               />
             </div>
           </div>
 
-          {/* Instant MRP Check Preview */}
+          {/* Instant Multi-Line BOM MRP & Routing Preview */}
           <div
-            className={`rounded-lg border p-3.5 text-xs sm:text-sm ${
+            className={`rounded-lg border p-3.5 text-xs space-y-2 ${
               mrpPreview.isReady
                 ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
                 : 'bg-amber-50/80 border-amber-200 text-amber-950'
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
-              <span>Live MRP Material Check: {mrpPreview.rmName}</span>
+              <span>
+                BOM MRP Check ({mrpPreview.bomCode}) · Routing Steps Copied: {mrpPreview.routingSteps || 'Default'}
+              </span>
               <span>
                 {mrpPreview.isReady ? 'Ready for Production' : 'Material Pending (Shortage)'}
               </span>
             </div>
-            <div className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1 text-xs tabular-nums">
-              <span>
-                BOM Required: <strong>{formatNum(mrpPreview.neededKg)} kg</strong>
-              </span>
-              <span>
-                Warehouse Stock: <strong>{formatNum(mrpPreview.availableKg)} kg</strong>
-              </span>
-              {mrpPreview.shortageKg > 0 && (
-                <span className="text-rose-700 font-semibold">
-                  Shortfall: {formatNum(mrpPreview.shortageKg)} kg
-                </span>
-              )}
-            </div>
+            {mrpPreview.lines.length === 0 ? (
+              <p className="text-slate-600">No BOM child lines defined for {selectedItem.code}.</p>
+            ) : (
+              <div className="space-y-1">
+                {mrpPreview.lines.slice(0, 5).map((l) => (
+                  <div key={l.code} className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums">
+                    <span className="truncate">
+                      {l.code} ({l.name})
+                    </span>
+                    <span>
+                      Req {formatQty(l.needed, l.uom)} {l.uom} / Free {formatQty(l.available, l.uom)} {l.uom}
+                      {l.shortage > 0 && (
+                        <strong className="text-rose-700 ml-2">
+                          (Short {formatQty(l.shortage, l.uom)})
+                        </strong>
+                      )}
+                    </span>
+                  </div>
+                ))}
+                {mrpPreview.lines.length > 5 && (
+                  <p className="text-slate-600">+{mrpPreview.lines.length - 5} more BOM child lines</p>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Assigned Machine
+              <label htmlFor="nwo-mach" className="block text-xs font-semibold text-slate-700 mb-1">
+                Primary Machine
               </label>
               <select
+                id="nwo-mach"
                 value={machineId}
                 onChange={(e) => setMachineId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  'user'
+                )}`}
               >
                 {state.machines.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -187,11 +281,16 @@ export function NewWorkOrderModal() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Shift</label>
+              <label htmlFor="nwo-shift" className="block text-xs font-semibold text-slate-700 mb-1">
+                Shift
+              </label>
               <select
+                id="nwo-shift"
                 value={shift}
                 onChange={(e) => setShift(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  'user'
+                )}`}
               >
                 <option value="Shift A (06:00 - 14:00)">Shift A (06:00 - 14:00)</option>
                 <option value="Shift B (14:00 - 22:00)">Shift B (14:00 - 22:00)</option>
@@ -200,13 +299,18 @@ export function NewWorkOrderModal() {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Priority</label>
+              <label htmlFor="nwo-prio" className="block text-xs font-semibold text-slate-700 mb-1">
+                Priority
+              </label>
               <select
+                id="nwo-prio"
                 value={priority}
                 onChange={(e) =>
                   setPriority(e.target.value as 'High (Urgent)' | 'Normal' | 'Low')
                 }
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                  'user'
+                )}`}
               >
                 <option value="High (Urgent)">High (Urgent)</option>
                 <option value="Normal">Normal</option>
@@ -216,15 +320,18 @@ export function NewWorkOrderModal() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Supervisor & Production Instructions
+            <label htmlFor="nwo-sup" className="block text-xs font-semibold text-slate-700 mb-1">
+              Approving Supervisor
             </label>
             <input
+              id="nwo-sup"
               type="text"
               value={supervisor}
               onChange={(e) => setSupervisor(e.target.value)}
               required
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
+                'user'
+              )}`}
             />
           </div>
 

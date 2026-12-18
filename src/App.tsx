@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Layout } from './components/Layout';
 import { LoginScreen } from './components/LoginScreen';
+import { MoveQuantityModal } from './components/MoveQuantityModal';
 import { NewWorkOrderModal } from './components/NewWorkOrderModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErpProvider, useErp } from './context/ErpContext';
@@ -41,6 +42,7 @@ function ErpWorkspace() {
       {effectiveTab === 'machines-costing' && <MachinesCostingPage />}
       {effectiveTab === 'access' && <AccessControlPage />}
       {canCreateWorkOrder && <NewWorkOrderModal />}
+      <MoveQuantityModal />
     </Layout>
   );
 }

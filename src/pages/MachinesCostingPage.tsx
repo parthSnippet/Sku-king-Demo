@@ -1,356 +1,321 @@
-import { useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useMemo } from 'react';
+import { AlertTriangle, Clock, Factory, IndianRupee } from 'lucide-react';
+import { CellColorKey } from '../components/CellColorKey';
 import { useErp } from '../context/ErpContext';
 import {
-  FINANCIAL_YEARS_DATA,
+  formatDateDDMMMYYYY,
   formatINR,
-  formatNum,
-  PRODUCTS_MASTER,
+  formatQty,
+  formatSignedINR,
+  TODAY_ISO,
 } from '../data/initialErpData';
+import {
+  computeCycleTimeVariance,
+  getCellKindStyle,
+  getLatestBomForItem,
+  getWorkOrderCompletionStats,
+  isMaintenanceOverdue,
+} from '../utils/lotEngine';
+
+const ALL_FINANCIAL_YEARS = ['FY 2024-25', 'FY 2025-26', 'FY 2026-27'];
 
 export function MachinesCostingPage() {
   const { state, toggleMachineStatus } = useErp();
 
-  const [costingWoNumber, setCostingWoNumber] = useState(
-    state.workOrders[0]?.woNumber || 'SKP-WO-2026-00101'
+  const fyWorkOrders = useMemo(
+    () => state.workOrders.filter((w) => w.fy === state.selectedFy),
+    [state.workOrders, state.selectedFy]
   );
 
-  const inspectedWo = useMemo(
+  // Batch Costing scoped to selectedFy — Bug 4 fix: NO revenue or margin when goodOutput === 0!
+  const costingRows = useMemo(() => {
+    return fyWorkOrders.map((wo) => {
+      const item = state.items.find((i) => i.code === wo.productCode);
+      const stats = getWorkOrderCompletionStats(wo, state.jobLots, state.items);
+      const goodOutput = stats.completedQty;
+
+      // Actual posted material issues for this WO
+      const postedIssues = state.materialIssues.filter((m) => m.woNumber === wo.woNumber);
+      let materialCost = postedIssues.reduce(
+        (s, m) => s + m.consumedQty * m.unitRate,
+        0
+      );
+
+      // If no explicit material issue posted yet, only apply BOM std cost on manufactured good+scrap output (never unstarted orders)
+      if (postedIssues.length === 0 && goodOutput + stats.scrapQty > 0) {
+        const bom = getLatestBomForItem(wo.productCode, state.boms, wo.createdAt);
+        if (bom) {
+          for (const line of bom.lines) {
+            const child = state.items.find((i) => i.code === line.childItemCode);
+            if (!child) continue;
+            materialCost +=
+              (goodOutput + stats.scrapQty) *
+              line.qtyPer *
+              (1 + (line.scrapPct || 0) / 100) *
+              child.unitRate;
+          }
+        }
+      }
+
+      const wastageCost = state.wastageLogs
+        .filter((w) => w.woNumber === wo.woNumber)
+        .reduce((s, w) => s + w.wastageQty * w.ratePerUnit, 0);
+
+      const conversionCost = wo.labourCost + wo.machineCost + wo.overheadCost;
+      const totalCost = Math.round(materialCost + conversionCost + wastageCost);
+
+      const hasGoodOutput = goodOutput > 0;
+      const revenue = hasGoodOutput
+        ? Math.round(goodOutput * (item?.sellingPrice || 0))
+        : null;
+      const netProfit = revenue !== null ? revenue - totalCost : null;
+      const marginPct =
+        revenue !== null && revenue > 0
+          ? Number((((revenue - totalCost) / revenue) * 100).toFixed(1))
+          : null;
+
+      return {
+        wo,
+        item,
+        goodOutput,
+        materialCost: Math.round(materialCost),
+        conversionCost,
+        wastageCost: Math.round(wastageCost),
+        totalCost,
+        revenue,
+        netProfit,
+        marginPct,
+      };
+    });
+  }, [fyWorkOrders, state.items, state.jobLots, state.materialIssues, state.boms, state.wastageLogs]);
+
+  // Dynamic FY Comparison computed from actual records across all years
+  const fyComparison = useMemo(() => {
+    return ALL_FINANCIAL_YEARS.map((fy) => {
+      const orders = state.workOrders.filter((w) => w.fy === fy);
+      let goodRevenue = 0;
+      let totalCost = 0;
+      let deliveredPcs = 0;
+
+      for (const wo of orders) {
+        const item = state.items.find((i) => i.code === wo.productCode);
+        const st = getWorkOrderCompletionStats(wo, state.jobLots, state.items);
+        if (wo.uom === 'pcs') deliveredPcs += st.completedQty;
+        if (st.completedQty > 0) {
+          goodRevenue += st.completedQty * (item?.sellingPrice || 0);
+        }
+        const issuesCost = state.materialIssues
+          .filter((m) => m.woNumber === wo.woNumber)
+          .reduce((s, m) => s + m.consumedQty * m.unitRate, 0);
+        const wasteCost = state.wastageLogs
+          .filter((w) => w.woNumber === wo.woNumber)
+          .reduce((s, w) => s + w.wastageQty * w.ratePerUnit, 0);
+        totalCost +=
+          issuesCost + wasteCost + wo.labourCost + wo.machineCost + wo.overheadCost;
+      }
+
+      const profit = Math.round(goodRevenue - totalCost);
+      const margin =
+        goodRevenue > 0 ? Number(((profit / goodRevenue) * 100).toFixed(1)) : 0;
+
+      return {
+        fy,
+        orderCount: orders.length,
+        deliveredPcs,
+        revenue: Math.round(goodRevenue),
+        totalCost: Math.round(totalCost),
+        profit,
+        margin,
+      };
+    });
+  }, [state.workOrders, state.items, state.jobLots, state.materialIssues, state.wastageLogs]);
+
+  const cycleVarianceRows = useMemo(
     () =>
-      state.workOrders.find((w) => w.woNumber === costingWoNumber) || state.workOrders[0],
-    [state.workOrders, costingWoNumber]
+      computeCycleTimeVariance(
+        state.lotTransactions.filter((t) =>
+          fyWorkOrders.some((w) => w.woNumber === t.woNo)
+        ),
+        state.workOrders
+      ),
+    [state.lotTransactions, fyWorkOrders, state.workOrders]
   );
 
-  const costing = useMemo(() => {
-    if (!inspectedWo) return null;
-    const prod =
-      PRODUCTS_MASTER.find((p) => p.code === inspectedWo.productCode) || PRODUCTS_MASTER[0];
-    const rm =
-      state.rawMaterials.find((r) => r.code === prod.rmCode) || state.rawMaterials[0];
-
-    const rmCost = Math.round(inspectedWo.rmConsumedKg * rm.ratePerKg);
-    const totalCost =
-      rmCost + inspectedWo.labourCost + inspectedWo.machineCost + inspectedWo.overheadCost;
-    const activeUnits = Math.max(1, inspectedWo.completedQty || inspectedWo.requiredQty);
-    const costPerUnit = totalCost / activeUnits;
-    const revenue = activeUnits * prod.unitPrice;
-    const grossProfit = revenue - totalCost;
-    const grossMarginPct = revenue > 0 ? ((grossProfit / revenue) * 100).toFixed(1) : '0.0';
-
-    return {
-      prod,
-      rmCost,
-      totalCost,
-      activeUnits,
-      costPerUnit,
-      revenue,
-      grossProfit,
-      grossMarginPct,
-    };
-  }, [inspectedWo, state.rawMaterials]);
-
-  const fyRows = useMemo(() => {
-    const [fy24, fy25, fy26] = FINANCIAL_YEARS_DATA;
-    return [
-      {
-        label: 'Production Work Orders',
-        v24: String(fy24.totalOrders),
-        v25: String(fy25.totalOrders),
-        v26: String(fy26.totalOrders),
-        trend: '+28.2%',
-      },
-      {
-        label: 'Manufacturing Volume',
-        v24: fy24.productionVolume,
-        v25: fy25.productionVolume,
-        v26: fy26.productionVolume,
-        trend: '+34.9%',
-      },
-      {
-        label: 'Raw Material Cost',
-        v24: formatINR(fy24.rmCost),
-        v25: formatINR(fy25.rmCost),
-        v26: formatINR(fy26.rmCost),
-        trend: '+29.8%',
-      },
-      {
-        label: 'Wastage Rate',
-        v24: `${fy24.wastagePct}%`,
-        v25: `${fy25.wastagePct}%`,
-        v26: `${fy26.wastagePct}%`,
-        trend: '-0.7% pts',
-      },
-      {
-        label: 'Machine Utilization',
-        v24: `${fy24.machineUtil}%`,
-        v25: `${fy25.machineUtil}%`,
-        v26: `${fy26.machineUtil}%`,
-        trend: '+6.7% pts',
-      },
-      {
-        label: 'Gross Margin',
-        v24: `${fy24.grossMarginPct}%`,
-        v25: `${fy25.grossMarginPct}%`,
-        v26: `${fy26.grossMarginPct}%`,
-        trend: '+3.6% pts',
-      },
-      {
-        label: 'Annual Net Profit',
-        v24: formatINR(fy24.netProfit),
-        v25: formatINR(fy25.netProfit),
-        v26: formatINR(fy26.netProfit),
-        trend: '+49.9%',
-      },
-    ];
-  }, []);
+  const overdueCount = useMemo(
+    () => state.machines.filter((m) => isMaintenanceOverdue(m.nextMaintenance, TODAY_ISO)).length,
+    [state.machines]
+  );
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-          Machines, Batch Costing & Financial Year Analytics
-        </h2>
-        <p className="text-sm text-slate-500 mt-1">
-          Monitor floor machine utilization, inspect unit economics per batch, and compare multi-year plant profitability.
-        </p>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+            Machines, Cycle Time & Batch Costing ({state.selectedFy})
+          </h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Maintenance dates compared against {formatDateDDMMMYYYY(TODAY_ISO)}. Revenue and margins apply strictly to final-op good output.
+          </p>
+        </div>
+        <CellColorKey compact />
       </div>
 
-      {/* Floor Machines */}
-      <section className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">Shopfloor Machine Monitor</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Cycle a machine between Running, Idle, and Maintenance to test floor scheduling updates.
-            </p>
-          </div>
-          <span className="font-mono text-xs text-slate-500">Shapar Floor · 4 Lines</span>
+      {/* Overdue Maintenance Alert Strip */}
+      {overdueCount > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 flex items-center gap-3 text-xs sm:text-sm text-rose-900"
+        >
+          <AlertTriangle className="w-5 h-5 text-rose-700 shrink-0" />
+          <p>
+            <strong>Maintenance Overdue Alert:</strong> {overdueCount} machine(s) have preventive maintenance dates prior to{' '}
+            <span className="font-mono font-semibold">{formatDateDDMMMYYYY(TODAY_ISO)}</span>. Schedule servicing immediately.
+          </p>
         </div>
+      )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* Shopfloor Machine Fleet Grid */}
+      <section className="space-y-3">
+        <div className="flex items-center gap-2">
+          <Factory className="w-4 h-4 text-slate-700" />
+          <h3 className="text-base font-bold text-slate-900">Shopfloor Machines & Utilization</h3>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           {state.machines.map((m) => {
+            const overdue = isMaintenanceOverdue(m.nextMaintenance, TODAY_ISO);
             const statusClass =
               m.status === 'Running'
                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                 : m.status === 'Idle'
                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                 : 'bg-rose-50 text-rose-800 border-rose-200';
-
             return (
               <div
                 key={m.id}
-                className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between space-y-4"
+                className={`bg-white rounded-xl border p-4 space-y-3 ${
+                  overdue ? 'border-rose-300' : 'border-slate-200'
+                }`}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="font-mono text-xs font-bold text-slate-600">{m.id}</span>
-                    <span
-                      className={`border text-xs font-semibold px-2 py-0.5 rounded-md ${statusClass}`}
-                    >
-                      {m.status}
-                    </span>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-mono text-xs font-bold text-slate-500">{m.id}</p>
+                    <p className="text-sm font-bold text-slate-900 leading-snug mt-0.5">{m.name}</p>
                   </div>
-                  <h4 className="text-sm font-bold text-slate-900 leading-snug">{m.name}</h4>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {m.category} · <span className="font-mono text-slate-700">{m.speed}</span>
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => toggleMachineStatus(m.id)}
+                    className={`border text-xs font-semibold px-2 py-0.5 rounded-md shrink-0 cursor-pointer ${statusClass}`}
+                  >
+                    {m.status}
+                  </button>
                 </div>
 
-                <div className="space-y-2 text-xs tabular-nums">
-                  <div className="flex justify-between text-slate-700">
-                    <span>Utilization</span>
-                    <span className="font-bold">{m.utilization}%</span>
+                <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums pt-2 border-t border-slate-100">
+                  <div>
+                    <span className="text-slate-500 block">Utilization</span>
+                    <strong>{m.utilization}%</strong>
                   </div>
-                  <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
-                    <div
-                      className="bg-blue-600 h-2 rounded-full transition-all"
-                      style={{ width: `${m.utilization}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between text-slate-500 pt-1">
-                    <span>Downtime: {m.downtimeHrs} hrs</span>
-                    <span>Maint: {m.nextMaintenance}</span>
-                  </div>
-                  <div className="flex justify-between text-slate-500">
-                    <span>Power: {m.powerKw} kW</span>
-                    <span>Rate: {formatINR(m.hourlyCost)}/hr</span>
+                  <div>
+                    <span className="text-slate-500 block">Hourly Rate</span>
+                    <strong>{formatINR(m.hourlyCost)}/hr</strong>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => toggleMachineStatus(m.id)}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 transition-colors cursor-pointer"
+                <div
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-mono flex items-center justify-between ${
+                    overdue
+                      ? 'bg-rose-100 text-rose-900 font-bold'
+                      : 'bg-slate-50 text-slate-700'
+                  }`}
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Cycle Status</span>
-                </button>
+                  <span>Next Maint: {formatDateDDMMMYYYY(m.nextMaintenance)}</span>
+                  {overdue && <span>OVERDUE</span>}
+                </div>
               </div>
             );
           })}
         </div>
       </section>
 
-      {/* Batch Costing & Profitability */}
-      {inspectedWo && costing && (
-        <section className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Order Costing & Gross Margin Analysis
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Breaks down raw material, labour, machine hours, and overheads for any work order.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <label htmlFor="costing-wo" className="text-xs font-semibold text-slate-600">
-                Inspect Order
-              </label>
-              <select
-                id="costing-wo"
-                value={inspectedWo.woNumber}
-                onChange={(e) => setCostingWoNumber(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                {state.workOrders.map((w) => (
-                  <option key={w.woNumber} value={w.woNumber}>
-                    {w.woNumber} ({w.batchNumber})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="rounded-xl border border-slate-200 p-4 space-y-2.5 text-sm">
-              <p className="text-xs font-semibold text-slate-500">Cost Components (₹)</p>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">
-                  Raw Material ({formatNum(inspectedWo.rmConsumedKg)} kg)
-                </span>
-                <span className="font-semibold text-slate-900">{formatINR(costing.rmCost)}</span>
-              </div>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">Direct & Shift Labour</span>
-                <span className="font-semibold text-slate-900">
-                  {formatINR(inspectedWo.labourCost)}
-                </span>
-              </div>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">Machine ({inspectedWo.machineId})</span>
-                <span className="font-semibold text-slate-900">
-                  {formatINR(inspectedWo.machineCost)}
-                </span>
-              </div>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">Factory Overheads</span>
-                <span className="font-semibold text-slate-900">
-                  {formatINR(inspectedWo.overheadCost)}
-                </span>
-              </div>
-              <div className="flex justify-between tabular-nums pt-2.5 border-t border-slate-200 font-bold text-slate-900">
-                <span>Total Batch Cost</span>
-                <span>{formatINR(costing.totalCost)}</span>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 p-4 space-y-2.5 text-sm">
-              <p className="text-xs font-semibold text-slate-500">Unit Economics</p>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">Actual Cost / Unit</span>
-                <span className="font-bold text-blue-700">{formatINR(costing.costPerUnit)}</span>
-              </div>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">Standard BOM Cost / Unit</span>
-                <span className="font-semibold text-slate-900">
-                  {formatINR(costing.prod.stdCost)}
-                </span>
-              </div>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">Selling Price / Unit</span>
-                <span className="font-semibold text-slate-900">
-                  {formatINR(costing.prod.unitPrice)}
-                </span>
-              </div>
-              <div className="flex justify-between tabular-nums">
-                <span className="text-slate-600">Wastage Units Logged</span>
-                <span className="font-semibold text-rose-700">
-                  {formatNum(inspectedWo.wastageQty)}
-                </span>
-              </div>
-              <div className="flex justify-between tabular-nums pt-2.5 border-t border-slate-200 text-xs text-slate-500">
-                <span>Units Evaluated</span>
-                <span className="font-semibold text-slate-800">
-                  {formatNum(costing.activeUnits)} units
-                </span>
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-slate-900 text-white p-5 flex flex-col justify-between space-y-4">
-              <div>
-                <p className="text-xs font-medium text-amber-300">Estimated Order Profitability</p>
-                <p className="text-3xl font-bold mt-1 tabular-nums">
-                  {costing.grossMarginPct}%{' '}
-                  <span className="text-sm font-normal text-slate-300">Gross Margin</span>
-                </p>
-              </div>
-              <div className="text-xs sm:text-sm space-y-1.5 tabular-nums border-t border-slate-800 pt-3">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Projected Order Value</span>
-                  <span className="font-semibold">{formatINR(costing.revenue)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Gross Profit</span>
-                  <span className="text-emerald-400 font-bold">
-                    {formatINR(costing.grossProfit)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Financial Year Comparison */}
+      {/* Batch Costing Table (Bug 4 & +/- Format Fixes) */}
       <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="px-4 sm:px-5 py-4 border-b border-slate-200">
-          <h3 className="text-base font-bold text-slate-900">
-            Financial Year Manufacturing Comparison
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Side-by-side historical records across FY 2024-25, FY 2025-26, and FY 2026-27 (YTD).
-          </p>
+        <div className="p-4 sm:p-5 border-b border-slate-200 flex items-center gap-2">
+          <IndianRupee className="w-4 h-4 text-emerald-700" />
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Work Order Costing & Margin ({state.selectedFy})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Orders with 0 final-op good output display no revenue or gross margin. Profit carries leading +, loss carries leading −.
+            </p>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs sm:text-sm">
+          <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500">
-                <th className="py-3 px-4">Metric</th>
-                <th className="py-3 px-4 text-right">FY 2024-25</th>
-                <th className="py-3 px-4 text-right">FY 2025-26</th>
-                <th className="py-3 px-4 text-right">FY 2026-27 (YTD)</th>
-                <th className="py-3 px-4 text-right">YoY Trend (25→26)</th>
+              <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                <th className="py-3 px-4">Work Order</th>
+                <th className="py-3 px-4 text-right">Final Good Output</th>
+                <th className="py-3 px-4 text-right">Material Cost</th>
+                <th className="py-3 px-4 text-right">Lab/Mach/OH</th>
+                <th className="py-3 px-4 text-right">Wastage Cost</th>
+                <th className="py-3 px-4 text-right">Total Cost</th>
+                <th className="py-3 px-4 text-right">Realized Revenue</th>
+                <th className="py-3 px-4 text-right">Profit / Loss & Margin</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {fyRows.map((row) => (
-                <tr key={row.label} className="hover:bg-slate-50/80 transition-colors">
-                  <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
-                    {row.label}
+              {costingRows.map((row) => (
+                <tr key={row.wo.woNumber} className="hover:bg-slate-50">
+                  <td className="py-3 px-4 whitespace-nowrap">
+                    <p className="font-mono font-bold text-slate-900">{row.wo.woNumber}</p>
+                    <p className="text-[11px] text-slate-500">{row.wo.customer}</p>
                   </td>
-                  <td className="py-3 px-4 text-right tabular-nums text-slate-600 whitespace-nowrap">
-                    {row.v24}
+                  <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                    {formatQty(row.goodOutput, row.wo.uom)} / {formatQty(row.wo.requiredQty, row.wo.uom)}{' '}
+                    {row.wo.uom}
                   </td>
-                  <td className="py-3 px-4 text-right tabular-nums text-slate-800 font-medium whitespace-nowrap">
-                    {row.v25}
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">
+                    {formatINR(row.materialCost)}
                   </td>
-                  <td className="py-3 px-4 text-right tabular-nums font-bold text-blue-700 whitespace-nowrap">
-                    {row.v26}
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">
+                    {formatINR(row.conversionCost)}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-emerald-700 whitespace-nowrap">
-                    {row.trend}
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-rose-700">
+                    {formatINR(row.wastageCost)}
+                  </td>
+                  <td
+                    className={`py-3 px-4 text-right font-mono tabular-nums ${getCellKindStyle(
+                      'formula'
+                    )}`}
+                  >
+                    {formatINR(row.totalCost)}
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums">
+                    {row.revenue !== null ? (
+                      formatINR(row.revenue)
+                    ) : (
+                      <span className="text-slate-400">— (0 output)</span>
+                    )}
+                  </td>
+                  <td
+                    className={`py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap ${getCellKindStyle(
+                      'formula'
+                    )}`}
+                  >
+                    {row.netProfit !== null && row.marginPct !== null ? (
+                      <span
+                        className={
+                          row.netProfit >= 0 ? 'text-emerald-800 font-bold' : 'text-rose-700 font-bold'
+                        }
+                      >
+                        {formatSignedINR(row.netProfit)} ({row.marginPct >= 0 ? '+' : ''}
+                        {row.marginPct}%)
+                      </span>
+                    ) : (
+                      <span className="text-slate-500 font-normal">No good output yet</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -358,6 +323,121 @@ export function MachinesCostingPage() {
           </table>
         </div>
       </section>
+
+      {/* Dynamic Multi-Year Financial Comparison + Cycle Time Variance */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <section className="xl:col-span-6 bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="p-4 border-b border-slate-200">
+            <h3 className="text-base font-bold text-slate-900">
+              Dynamic Financial Year Comparison (Computed from Orders)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Calculated live across preserved historical and current FY records.
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                  <th className="py-2.5 px-3">Financial Year</th>
+                  <th className="py-2.5 px-3 text-right">WOs / FG (pcs)</th>
+                  <th className="py-2.5 px-3 text-right">Revenue</th>
+                  <th className="py-2.5 px-3 text-right">Total Cost</th>
+                  <th className="py-2.5 px-3 text-right">Profit / Margin</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {fyComparison.map((row) => {
+                  const isCurrent = row.fy === state.selectedFy;
+                  return (
+                    <tr key={row.fy} className={isCurrent ? 'bg-blue-50/50 font-semibold' : ''}>
+                      <td className="py-2.5 px-3 font-mono text-slate-900">
+                        {row.fy} {isCurrent ? '(Selected)' : ''}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {row.orderCount} / {formatQty(row.deliveredPcs, 'pcs')}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {formatINR(row.revenue)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {formatINR(row.totalCost)}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono tabular-nums ${
+                          row.profit >= 0 ? 'text-emerald-800' : 'text-rose-700'
+                        }`}
+                      >
+                        {formatSignedINR(row.profit)} ({row.margin}%)
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="xl:col-span-6 bg-white rounded-xl border border-slate-200 overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex items-center gap-2">
+            <Clock className="w-4 h-4 text-blue-700" />
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Cycle Time Recording — Standard vs Actual ({state.selectedFy})
+              </h3>
+              <p className="text-xs text-slate-500">
+                Records actual cycle & setup times per lot movement (capacity scheduling is scoped for Phase 2).
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                  <th className="py-2.5 px-3">Work Order & Op</th>
+                  <th className="py-2.5 px-3 text-right">Qty</th>
+                  <th className="py-2.5 px-3 text-right">Std / Actual Cycle</th>
+                  <th className="py-2.5 px-3 text-right">Setup (Std/Act)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {cycleVarianceRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-6 text-center text-slate-500">
+                      No operation cycle times recorded in {state.selectedFy} yet.
+                    </td>
+                  </tr>
+                ) : (
+                  cycleVarianceRows.map((c, idx) => (
+                    <tr key={`${c.woNo}-${c.opSeq}-${idx}`} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3">
+                        <p className="font-mono font-bold text-slate-900">{c.woNo}</p>
+                        <p className="text-[11px] text-slate-600">{c.opName}</p>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {formatQty(c.qtyMoved, 'pcs')}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {c.stdCycleSec}s / <strong>{c.actualCycleSec}s</strong>{' '}
+                        <span
+                          className={
+                            c.varianceSecPerPc <= 0 ? 'text-emerald-700' : 'text-rose-700'
+                          }
+                        >
+                          ({c.varianceSecPerPc > 0 ? `+${c.varianceSecPerPc}` : c.varianceSecPerPc}s)
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {c.stdSetupMin}m / {c.actualSetupMin}m
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
