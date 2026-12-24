@@ -1270,7 +1270,7 @@ export function CostEstimationPage() {
                           </td>
                           <td className="py-2.5 px-3 text-[11px]">
                             {noActual ? (
-                              <span className="text-slate-400">Pending Production</span>
+                              <span className="text-slate-400">pending Production</span>
                             ) : overrun ? (
                               <span className="text-rose-700 font-medium">Over Budget</span>
                             ) : (

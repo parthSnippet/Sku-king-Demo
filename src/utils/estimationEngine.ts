@@ -526,7 +526,7 @@ export function computeOrderStageMeters(
           (pos.filter((p) => p.status === 'Received').length / pos.length) * 100
         )
       : openPrs > 0
-      ? 25
+      ? 24
       : 0;
 
   const qcPct =

@@ -423,7 +423,7 @@ export function createFanDemoOrderAndEstimate(): {
         revNo: 1,
         timestamp: '2026-12-17 16:00',
         updatedBy: 'Parth Javiya',
-        reason: 'Initial pre-production estimate submitted for approval (60.5 kg copper shortage flagged)',
+        reason: 'Initial pre-production estimate submitted for approval (60.4 kg copper shortage flagged)',
         prevTotalCost: 0,
         newTotalCost: round2(totalMatNet + totalMatWaste + totalLab + totalMach + estOverhead),
         prevExpectedProfit: 0,
