@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
+  BarChart3,
   CheckCircle2,
+  ClipboardList,
   Download,
   Factory,
   Info,
@@ -13,8 +15,10 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  ShoppingCart,
   TriangleAlert,
   Upload,
+  Users,
   Workflow,
   X,
 } from 'lucide-react';
@@ -22,54 +26,72 @@ import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
 import { formatQty } from '../data/initialErpData';
 import { ErpTab, UserRole } from '../types/erp';
+import { getAllowedTabsForRole, hasPermission, isAdminRole } from '../utils/permissions';
 
 const NAV_ITEMS: Array<{
   id: ErpTab;
   label: string;
   hint: string;
-  roles: UserRole[];
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   {
     id: 'dashboard',
     label: 'Dashboard',
     hint: 'Live orders, output & alerts',
-    roles: ['Admin', 'Supervisor', 'Operator'],
     icon: LayoutDashboard,
+  },
+  {
+    id: 'orders',
+    label: 'Customer Orders',
+    hint: 'Orders, MRP, QC & P&L',
+    icon: ClipboardList,
   },
   {
     id: 'mes',
     label: 'Work Orders & WIP',
     hint: 'WIP matrix, lots & moves',
-    roles: ['Admin', 'Supervisor', 'Operator'],
     icon: Workflow,
   },
   {
     id: 'products',
     label: 'Products & Setup',
-    hint: 'Materials, process time & manpower',
-    roles: ['Admin', 'Supervisor'],
+    hint: 'BOM, routing & manpower',
     icon: Layers,
   },
   {
     id: 'materials',
     label: 'Stock & Wastage',
-    hint: '3-bucket stock, issue & scrap',
-    roles: ['Admin', 'Supervisor'],
+    hint: '9-cat inventory & ledger',
     icon: PackageCheck,
+  },
+  {
+    id: 'procurement',
+    label: 'Purchases',
+    hint: 'PR, PO, GRN & suppliers',
+    icon: ShoppingCart,
+  },
+  {
+    id: 'workforce',
+    label: 'Employees',
+    hint: 'Staff & labour hours',
+    icon: Users,
   },
   {
     id: 'machines-costing',
     label: 'Machines & Costing',
     hint: 'Maintenance & FY profit',
-    roles: ['Admin', 'Supervisor'],
     icon: Factory,
+  },
+  {
+    id: 'reports',
+    label: 'Reports & Audit',
+    hint: '11 live ERP reports & CSV',
+    icon: BarChart3,
   },
   {
     id: 'access',
     label: 'User Access',
-    hint: 'Staff logins & roles',
-    roles: ['Admin'],
+    hint: 'Staff logins & 12 roles',
     icon: ShieldCheck,
   },
 ];
@@ -97,9 +119,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const role: UserRole = user?.role || 'Operator';
-  const visibleNavItems = NAV_ITEMS.filter((item) => item.roles.includes(role));
+  const allowedTabs = getAllowedTabsForRole(role);
+  const visibleNavItems = NAV_ITEMS.filter((item) => allowedTabs.includes(item.id));
   const currentNav = visibleNavItems.find((item) => item.id === activeTab) || visibleNavItems[0];
-  const canCreateWorkOrder = role === 'Admin' || role === 'Supervisor';
+  const canCreateWorkOrder = hasPermission(role, 'manage_production');
+  const canResetData = isAdminRole(role);
 
   const handleNavClick = (tab: ErpTab) => {
     setActiveTab(tab);
@@ -292,7 +316,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <span>Sign Out</span>
             </button>
 
-            {role === 'Admin' &&
+            {canResetData &&
               (!confirmReset ? (
                 <button
                   type="button"

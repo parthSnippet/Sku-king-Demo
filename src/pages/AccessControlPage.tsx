@@ -3,6 +3,7 @@ import { ShieldCheck, Trash2, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
 import { AuthUser, UserRole } from '../types/erp';
+import { ALL_ROLES, isAdminRole, ROLE_PERMISSIONS } from '../utils/permissions';
 
 export function AccessControlPage() {
   const { user, fetchUsers, createUserAccount, deleteUserAccount } = useAuth();
@@ -67,11 +68,11 @@ export function AccessControlPage() {
     await loadAccounts();
   };
 
-  if (user?.role !== 'Admin') {
+  if (!isAdminRole(user?.role)) {
     return (
       <div className="bg-white rounded-xl border border-slate-200 p-8 text-center">
         <p className="text-sm font-semibold text-slate-800">
-          Admin access is required to manage user accounts.
+          Admin or Super Admin access is required to manage user accounts.
         </p>
       </div>
     );
@@ -84,24 +85,24 @@ export function AccessControlPage() {
           User Access & Role Permissions
         </h2>
         <p className="text-sm text-slate-500 mt-1">
-          Create staff logins for Supervisors and Floor Operators. Accounts and ERP data are saved directly in browser localStorage with salted SHA-256 password hashes.
+          Create staff logins across 12 enterprise ERP roles. Accounts and ERP data are saved directly in browser localStorage with salted SHA-256 password hashes.
         </p>
       </div>
 
       {/* Role Permissions Matrix */}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
-          <p className="text-xs font-semibold text-amber-700">Admin</p>
+          <p className="text-xs font-semibold text-amber-700">Super Admin / Admin</p>
           <p className="text-sm font-bold text-slate-900">Full Plant & Financial Control</p>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Accesses all ERP modules, batch costing, financial year reports, demo reset, and staff account management.
+            Accesses all 10 ERP modules, order P&L, procurement, audit logs, demo reset, and user management.
           </p>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
-          <p className="text-xs font-semibold text-blue-700">Supervisor</p>
-          <p className="text-sm font-bold text-slate-900">Planning, Materials & Quality</p>
+          <p className="text-xs font-semibold text-blue-700">Department Managers & Supervisors</p>
+          <p className="text-sm font-bold text-slate-900">Scoped Functional Permissions</p>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Creates work orders, runs 10-stage MES & QC approvals, posts warehouse material issues, and monitors machines.
+            Order, Purchase, Inventory, Production, Quality, Dispatch, and Accountant roles restrict tabs and write actions to each department.
           </p>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
@@ -172,10 +173,15 @@ export function AccessControlPage() {
                   onChange={(e) => setNewRole(e.target.value as UserRole)}
                   className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
-                  <option value="Supervisor">Supervisor</option>
-                  <option value="Operator">Operator</option>
-                  <option value="Admin">Admin</option>
+                  {ALL_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
                 </select>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {ROLE_PERMISSIONS[newRole].length} permissions enabled
+                </p>
               </div>
             </div>
 
@@ -239,12 +245,11 @@ export function AccessControlPage() {
           ) : (
             <div className="divide-y divide-slate-100">
               {accounts.map((acc) => {
-                const roleStyle =
-                  acc.role === 'Admin'
-                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                    : acc.role === 'Supervisor'
-                    ? 'bg-blue-50 text-blue-700 border-blue-200'
-                    : 'bg-emerald-50 text-emerald-800 border-emerald-200';
+                const roleStyle = isAdminRole(acc.role)
+                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : acc.role === 'Operator'
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-blue-50 text-blue-700 border-blue-200';
 
                 return (
                   <div

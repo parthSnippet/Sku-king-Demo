@@ -6,24 +6,24 @@ import { NewWorkOrderModal } from './components/NewWorkOrderModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { AccessControlPage } from './pages/AccessControlPage';
+import { CustomerOrdersPage } from './pages/CustomerOrdersPage';
 import { MachinesCostingPage } from './pages/MachinesCostingPage';
 import { MaterialsWastagePage } from './pages/MaterialsWastagePage';
 import { MesPipelinePage } from './pages/MesPipelinePage';
+import { ProcurementPage } from './pages/ProcurementPage';
 import { ProductionDashboard } from './pages/ProductionDashboard';
+import { ProductsSetupPage } from './pages/ProductsSetupPage';
+import { ReportsPage } from './pages/ReportsPage';
+import { WorkforcePage } from './pages/WorkforcePage';
 import { ErpTab, UserRole } from './types/erp';
-
-const ALLOWED_TABS_BY_ROLE: Record<UserRole, ErpTab[]> = {
-  Admin: ['dashboard', 'mes', 'materials', 'machines-costing', 'access'],
-  Supervisor: ['dashboard', 'mes', 'materials', 'machines-costing'],
-  Operator: ['dashboard', 'mes'],
-};
+import { getAllowedTabsForRole, hasPermission } from './utils/permissions';
 
 function ErpWorkspace() {
   const { user } = useAuth();
   const { activeTab, setActiveTab } = useErp();
 
   const role: UserRole = user?.role || 'Operator';
-  const allowedTabs = ALLOWED_TABS_BY_ROLE[role];
+  const allowedTabs = getAllowedTabsForRole(role);
 
   useEffect(() => {
     if (!allowedTabs.includes(activeTab)) {
@@ -32,14 +32,19 @@ function ErpWorkspace() {
   }, [activeTab, allowedTabs, setActiveTab]);
 
   const effectiveTab: ErpTab = allowedTabs.includes(activeTab) ? activeTab : 'dashboard';
-  const canCreateWorkOrder = role === 'Admin' || role === 'Supervisor';
+  const canCreateWorkOrder = hasPermission(role, 'manage_production');
 
   return (
     <Layout>
       {effectiveTab === 'dashboard' && <ProductionDashboard />}
+      {effectiveTab === 'orders' && <CustomerOrdersPage />}
       {effectiveTab === 'mes' && <MesPipelinePage />}
+      {effectiveTab === 'products' && <ProductsSetupPage />}
       {effectiveTab === 'materials' && <MaterialsWastagePage />}
+      {effectiveTab === 'procurement' && <ProcurementPage />}
+      {effectiveTab === 'workforce' && <WorkforcePage />}
       {effectiveTab === 'machines-costing' && <MachinesCostingPage />}
+      {effectiveTab === 'reports' && <ReportsPage />}
       {effectiveTab === 'access' && <AccessControlPage />}
       {canCreateWorkOrder && <NewWorkOrderModal />}
       <MoveQuantityModal />

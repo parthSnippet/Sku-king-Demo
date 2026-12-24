@@ -11,6 +11,16 @@ import {
   WorkOrder,
   WorkOrderStatus,
 } from '../types/erp';
+import {
+  createMotorDemoCollections,
+  INITIAL_CUSTOMERS,
+  INITIAL_EMPLOYEES,
+  INITIAL_SUPPLIERS,
+  MOTOR_BOMS,
+  MOTOR_ITEMS,
+  MOTOR_MACHINES,
+  MOTOR_ROUTINGS,
+} from './motorPartsDemoSeed';
 
 export const TODAY_ISO = '2026-12-17';
 
@@ -21,6 +31,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Issued / WIP',
     description: 'Issue free stock to shopfloor production queue',
     defaultWorkCentre: 'SKP-MJ-2026-01',
+    defaultManpower: 1,
+    defaultManpowerRole: 'Material Handler',
   },
   {
     opCode: 'OP-02',
@@ -28,6 +40,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Cutting / Awaiting',
     description: 'Slitting, sheeting & sizing prior to grinding/forming',
     defaultWorkCentre: 'SKP-MJ-2026-01',
+    defaultManpower: 2,
+    defaultManpowerRole: 'Machine Operator',
   },
   {
     opCode: 'OP-03',
@@ -35,6 +49,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Grinding',
     description: 'Precision grinding, deburring or surface calibration',
     defaultWorkCentre: 'SKP-MJ-2026-02',
+    defaultManpower: 2,
+    defaultManpowerRole: 'Grinding Technician',
   },
   {
     opCode: 'OP-04',
@@ -42,6 +58,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Printing',
     description: 'Multi-color flexo or rotogravure pass',
     defaultWorkCentre: 'SKP-MJ-2026-02',
+    defaultManpower: 2,
+    defaultManpowerRole: 'Print Operator',
   },
   {
     opCode: 'OP-05',
@@ -49,6 +67,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Lamination',
     description: 'Solventless film bonding & curing',
     defaultWorkCentre: 'SKP-MJ-2026-03',
+    defaultManpower: 2,
+    defaultManpowerRole: 'Lamination Operator',
   },
   {
     opCode: 'OP-06',
@@ -56,6 +76,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Conversion',
     description: 'Fluting, creasing or die-cutting',
     defaultWorkCentre: 'SKP-MJ-2026-01',
+    defaultManpower: 3,
+    defaultManpowerRole: 'Line Crew',
   },
   {
     opCode: 'OP-07',
@@ -63,6 +85,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Folding',
     description: 'Box folding, gusseting or pouch forming',
     defaultWorkCentre: 'SKP-MJ-2026-04',
+    defaultManpower: 2,
+    defaultManpowerRole: 'Folder Operator',
   },
   {
     opCode: 'OP-08',
@@ -70,6 +94,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Sealing',
     description: 'Gluing, heat sealing or pin stitching',
     defaultWorkCentre: 'SKP-MJ-2026-04',
+    defaultManpower: 2,
+    defaultManpowerRole: 'Assembly Helper',
   },
   {
     opCode: 'OP-09',
@@ -77,6 +103,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'QC Check',
     description: 'Dimensional, burst strength & seal integrity verification',
     defaultWorkCentre: 'QC-LAB-01',
+    defaultManpower: 1,
+    defaultManpowerRole: 'QC Inspector',
   },
   {
     opCode: 'OP-10',
@@ -84,6 +112,8 @@ export const DEFAULT_OPERATIONS: OperationDef[] = [
     short: 'Final Packing',
     description: 'Final strapping, palletizing & FG handover',
     defaultWorkCentre: 'FG-BAY-01',
+    defaultManpower: 2,
+    defaultManpowerRole: 'Packing Helper',
   },
 ];
 
@@ -268,6 +298,9 @@ export const INITIAL_ROUTINGS: Record<string, RoutingStep[]> = {
       workCentre: 'SKP-MJ-2026-01',
       cycleTimePerPcSec: 12,
       setupTimeMin: 15,
+      manpowerCount: 1,
+      manpowerRole: 'Material Handler',
+      labourRatePerHr: 150,
       isOutsourced: false,
     },
     {
@@ -277,6 +310,9 @@ export const INITIAL_ROUTINGS: Record<string, RoutingStep[]> = {
       workCentre: 'SKP-MJ-2026-01',
       cycleTimePerPcSec: 18,
       setupTimeMin: 20,
+      manpowerCount: 2,
+      manpowerRole: 'Machine Operator',
+      labourRatePerHr: 180,
       isOutsourced: false,
     },
     {
@@ -286,6 +322,9 @@ export const INITIAL_ROUTINGS: Record<string, RoutingStep[]> = {
       workCentre: 'SKP-MJ-2026-02',
       cycleTimePerPcSec: 25,
       setupTimeMin: 30,
+      manpowerCount: 2,
+      manpowerRole: 'Grinding Technician',
+      labourRatePerHr: 210,
       isOutsourced: false,
     },
     {
@@ -295,6 +334,9 @@ export const INITIAL_ROUTINGS: Record<string, RoutingStep[]> = {
       workCentre: 'QC-LAB-01',
       cycleTimePerPcSec: 8,
       setupTimeMin: 10,
+      manpowerCount: 1,
+      manpowerRole: 'QC Inspector',
+      labourRatePerHr: 200,
       isOutsourced: false,
     },
     {
@@ -304,6 +346,9 @@ export const INITIAL_ROUTINGS: Record<string, RoutingStep[]> = {
       workCentre: 'FG-BAY-01',
       cycleTimePerPcSec: 6,
       setupTimeMin: 10,
+      manpowerCount: 2,
+      manpowerRole: 'Packing Helper',
+      labourRatePerHr: 140,
       isOutsourced: false,
     },
   ],
@@ -955,33 +1000,83 @@ export function createInitialErpState(): ErpPersistentState {
     },
   ];
 
+  const motorDemo = createMotorDemoCollections();
+
   return {
     selectedFy: 'FY 2026-27',
     selectedWoId: 'SKP-WO-2026-00101',
     selectedMaterialWoId: 'SKP-WO-2026-00102',
+    selectedOrderId: 'ORD-2026-0001',
     counters: {
-      woSeq: 103,
-      lotSeq: 11,
-      txnSeq: 4,
-      wastageSeq: 4,
-      issueSeq: 3,
-      itemSeq: 9,
-      bomSeq: 4,
+      woSeq: 104,
+      lotSeq: 12,
+      txnSeq: 5,
+      wastageSeq: 5,
+      issueSeq: 9,
+      itemSeq: 19,
+      bomSeq: 7,
+      orderSeq: 2,
+      customerSeq: 3,
+      supplierSeq: 4,
+      invTxnSeq: 6,
+      prSeq: 1,
+      poSeq: 1,
+      grnSeq: 1,
+      empSeq: 5,
+      labourSeq: 4,
+      machLogSeq: 2,
+      expSeq: 2,
+      qcSeq: 1,
+      packSeq: 1,
+      dispSeq: 1,
+      auditSeq: 5,
     },
     operations: DEFAULT_OPERATIONS.map((op) => ({ ...op })),
-    items: INITIAL_ITEMS.map((item) => ({ ...item })),
-    boms: INITIAL_BOMS.map((bom) => ({
-      ...bom,
-      lines: bom.lines.map((l) => ({ ...l })),
-    })),
-    routings: Object.fromEntries(
-      Object.entries(INITIAL_ROUTINGS).map(([k, v]) => [k, v.map((s) => ({ ...s }))])
-    ),
-    machines: INITIAL_MACHINES.map((m) => ({ ...m })),
-    workOrders,
-    jobLots,
-    lotTransactions,
+    items: [
+      ...INITIAL_ITEMS.map((item) => ({
+        ...item,
+        category:
+          item.category ||
+          (item.type === 'finished'
+            ? ('Finished Goods' as const)
+            : item.type === 'part'
+            ? ('Semi-Finished Goods' as const)
+            : ('Raw Materials' as const)),
+        avgCost: item.avgCost ?? item.unitRate,
+        openingStock: item.openingStock ?? item.stockFree,
+        reservedStock: item.reservedStock ?? 0,
+        reorderLevel: item.reorderLevel ?? item.minStock,
+        leadTimeDays: item.leadTimeDays ?? 5,
+      })),
+      ...MOTOR_ITEMS.map((item) => ({ ...item })),
+    ],
+    boms: [
+      ...INITIAL_BOMS.map((bom) => ({
+        ...bom,
+        lines: bom.lines.map((l) => ({ ...l })),
+      })),
+      ...MOTOR_BOMS.map((bom) => ({
+        ...bom,
+        lines: bom.lines.map((l) => ({ ...l })),
+      })),
+    ],
+    routings: {
+      ...Object.fromEntries(
+        Object.entries(INITIAL_ROUTINGS).map(([k, v]) => [k, v.map((s) => ({ ...s }))])
+      ),
+      ...Object.fromEntries(
+        Object.entries(MOTOR_ROUTINGS).map(([k, v]) => [k, v.map((s) => ({ ...s }))])
+      ),
+    },
+    machines: [
+      ...INITIAL_MACHINES.map((m) => ({ ...m })),
+      ...MOTOR_MACHINES.map((m) => ({ ...m })),
+    ],
+    workOrders: [...workOrders, motorDemo.workOrder],
+    jobLots: [...jobLots, ...motorDemo.jobLots],
+    lotTransactions: [...lotTransactions, ...motorDemo.lotTransactions],
     materialIssues: [
+      ...motorDemo.materialIssues,
       {
         id: 'SKP-MI-2026-00001',
         woNumber: 'SKP-WO-2026-00102',
@@ -1088,7 +1183,23 @@ export function createInitialErpState(): ErpPersistentState {
         ratePerUnit: 51.4,
         loggedAt: '2025-01-20',
       },
+      ...motorDemo.wastageLogs,
     ],
+    customers: INITIAL_CUSTOMERS.map((c) => ({ ...c })),
+    suppliers: INITIAL_SUPPLIERS.map((s) => ({ ...s })),
+    customerOrders: motorDemo.customerOrders,
+    inventoryTransactions: motorDemo.inventoryTransactions,
+    purchaseRequisitions: motorDemo.purchaseRequisitions,
+    purchaseOrders: motorDemo.purchaseOrders,
+    goodsReceipts: motorDemo.goodsReceipts,
+    employees: INITIAL_EMPLOYEES.map((e) => ({ ...e })),
+    labourEntries: motorDemo.labourEntries,
+    machineUsageLogs: motorDemo.machineUsageLogs,
+    orderExpenses: motorDemo.orderExpenses,
+    qualityInspections: motorDemo.qualityInspections,
+    packagingRecords: motorDemo.packagingRecords,
+    dispatchRecords: motorDemo.dispatchRecords,
+    auditLogs: motorDemo.auditLogs,
   };
 }
 

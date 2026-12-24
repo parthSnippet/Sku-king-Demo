@@ -191,7 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const users = loadUsersFromStorage();
-    const hasAdmin = users.some((u) => u.role === 'Admin');
+    const hasAdmin = users.some((u) => u.role === 'Admin' || u.role === 'Super Admin');
     setInitialized(hasAdmin);
 
     const session = loadSessionFromStorage();
@@ -210,7 +210,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (input: { username: string; displayName: string; password: string }) => {
       setAuthError(null);
       const users = loadUsersFromStorage();
-      if (users.some((u) => u.role === 'Admin')) {
+      if (users.some((u) => u.role === 'Admin' || u.role === 'Super Admin')) {
         setInitialized(true);
         setAuthError('Admin account is already set up in this browser. Please sign in.');
         return false;
@@ -291,7 +291,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const fetchUsers = useCallback(async (): Promise<AuthUser[]> => {
-    if (!user || user.role !== 'Admin') return [];
+    if (!user || (user.role !== 'Admin' && user.role !== 'Super Admin')) return [];
     return loadUsersFromStorage().map(toPublicUser);
   }, [user]);
 
@@ -303,7 +303,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       role: UserRole;
       shift: string;
     }) => {
-      if (!user || user.role !== 'Admin') {
+      if (!user || (user.role !== 'Admin' && user.role !== 'Super Admin')) {
         return { ok: false, error: 'Admin access is required.' };
       }
 
@@ -352,7 +352,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const deleteUserAccount = useCallback(
     async (targetUsername: string) => {
-      if (!user || user.role !== 'Admin') {
+      if (!user || (user.role !== 'Admin' && user.role !== 'Super Admin')) {
         return { ok: false, error: 'Admin access is required.' };
       }
       const normalized = normalizeUsername(targetUsername);
