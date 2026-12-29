@@ -298,7 +298,7 @@ export function recordDispatch(state: ErpPersistentState, input: RecordDispatchI
       invoiceNo: input.invoiceNo.trim(), trackingNo: input.trackingNo.trim(), status: 'Dispatched', deliveries: [], deliveredQty: 0, dispatchedBy: actor.name, remarks: input.remarks.trim(),
     };
     next = refreshOrder({ ...next, dispatchRecords: [rec, ...next.dispatchRecords] }, order.orderId, actor, `Dispatched ${qty} on ${id}.`);
-    return { state: audit(next, actor, 'DISPATCH', 'DispatchRecord', id, `${qty} ${item.uom} of ${item.code} for ${order.orderId}.`), id, message: `Dispatched ${figure(qty)} ${item.uom} (${id}).` };
+    return { state: audit(next, actor, 'DISPATCH', 'DispatchRecord', id, `${figure(qty)} ${item.uom} of ${item.code} for ${order.orderId}.`), id, message: `Dispatched ${figure(qty)} ${item.uom} (${id}).` };
   });
 }
 
@@ -338,7 +338,7 @@ export function confirmDelivery(
       ),
     };
     next = refreshOrder(next, d.orderId, actor, `Delivered ${qty} from ${dispatchId}.`);
-    return { state: audit(next, actor, 'DELIVERY_CONFIRMED', 'DispatchRecord', dispatchId, `${qty} delivered, ${total} of ${d.quantity} in total. POD ${pod}.`), message: `Delivered ${figure(qty)} ${item.uom} (${dispatchId}).` };
+    return { state: audit(next, actor, 'DELIVERY_CONFIRMED', 'DispatchRecord', dispatchId, `${figure(qty)} delivered, ${figure(total)} of ${figure(d.quantity)} in total. POD ${pod}.`), message: `Delivered ${figure(qty)} ${item.uom} (${dispatchId}).` };
   });
 }
 

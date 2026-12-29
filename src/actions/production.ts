@@ -171,7 +171,7 @@ function addWorkOrder(
     jobLots: [...state.jobLots, ...lots],
   };
   return {
-    state: audit(next, actor, 'CREATE', 'WorkOrder', woNumber, `${qty} ${item.uom} ${item.code}${input.orderId ? ` for ${input.orderId}` : ''}.`),
+    state: audit(next, actor, 'CREATE', 'WorkOrder', woNumber, `${figure(qty)} ${item.uom} ${item.code}${input.orderId ? ` for ${input.orderId}` : ''}.`),
     wo,
   };
 }
@@ -555,7 +555,7 @@ function doIssue(state: ErpPersistentState, input: MaterialMoveInput, actor: Act
     workOrders: next.workOrders.map((w) => (w.woNumber === wo.woNumber && w.status === 'Material Pending' ? { ...w, status: 'Ready for Production' } : w)),
   };
   next = refreshOrder(next, order?.orderId, actor, `Material issued to ${wo.woNumber}.`);
-  return audit(next, actor, additional ? 'ADDITIONAL_ISSUE' : 'MATERIAL_ISSUE', 'MaterialIssue', log.id, `${qty} ${item.uom} of ${item.code} to ${wo.woNumber}.${log.reason ? ` ${log.reason}` : ''}`);
+  return audit(next, actor, additional ? 'ADDITIONAL_ISSUE' : 'MATERIAL_ISSUE', 'MaterialIssue', log.id, `${figure(qty)} ${item.uom} of ${item.code} to ${wo.woNumber}.${log.reason ? ` ${log.reason}` : ''}`);
 }
 
 /** "5 kg of Copper Wire", for messages. */
@@ -605,7 +605,7 @@ function doReturn(state: ErpPersistentState, input: MaterialMoveInput, actor: Ac
   });
   return audit(
     { ...next, counters: { ...next.counters, issueSeq: next.counters.issueSeq + 1 }, materialIssues: [log, ...next.materialIssues] },
-    actor, 'MATERIAL_RETURN', 'MaterialIssue', log.id, `${qty} ${item.uom} of ${item.code} back from ${wo.woNumber}.`
+    actor, 'MATERIAL_RETURN', 'MaterialIssue', log.id, `${figure(qty)} ${item.uom} of ${item.code} back from ${wo.woNumber}.`
   );
 }
 

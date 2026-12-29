@@ -227,8 +227,8 @@ export function ReportsPage() {
           { label: 'Stock before', num: true, value: (t) => t.beforeQty, show: (t) => formatQty(t.beforeQty, t.uom) },
           { label: 'Stock after', num: true, value: (t) => t.afterQty, show: (t) => formatQty(t.afterQty, t.uom) },
           { label: 'Value', num: true, value: (t) => t.totalValue, show: (t) => formatINR(t.totalValue) },
-          { label: 'Reference', value: (t) => t.referenceId },
-          { label: 'By', value: (t) => t.performedBy },
+          { label: 'Reference', head: 'Reference, by', value: (t) => t.referenceId, show: (t) => two(t.referenceId, t.performedBy) },
+          { label: 'By', csvOnly: true, value: (t) => t.performedBy },
         ]}
       />
     ),

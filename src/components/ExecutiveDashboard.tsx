@@ -201,8 +201,7 @@ export function ExecutiveDashboard({ part }: { part: DashboardPart }) {
             onRowClick={(x) => openOrderDetails(x.order.orderId, 'dispatch')}
             columns={[
               { label: 'Due', render: (x) => <span className={`whitespace-nowrap ${x.order.expectedDeliveryDate < TODAY_ISO ? 'text-rose-700 font-bold' : ''}`}>{formatDateDDMMMYYYY(x.order.expectedDeliveryDate)}</span> },
-              { label: 'Order', render: (x) => id(x.order.orderId) },
-              { label: 'Customer', render: (x) => x.order.customerName },
+              { label: 'Order', render: (x) => <>{id(x.order.orderId)}<span className="block text-slate-600">{x.order.customerName}</span></> },
               { label: 'Still to deliver', num: true, render: (x) => formatQty(round2(x.progress.targetQty - x.progress.deliveredQty), x.order.uom) },
             ]}
           />

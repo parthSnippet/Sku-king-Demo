@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, CircleCheckBig, Plus, Save, Send, ShoppingCart, Trash2, TriangleAlert } from 'lucide-react';
 import { VarianceCard } from '../components/ProductionPanels';
-import { BarList, Btn, Card, DataTable, Field, IconBtn, inputClass, Notice, NumberInput, ReasonButton, Stat, SubTabs, UnsavedBar } from '../components/ui';
+import { BarList, Btn, Card, DataTable, Field, IconBtn, inputClass, Notice, NumberInput, ReasonButton, Stat, SubTabs, UnsavedBar, whole } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
 import { formatDateDDMMMYYYY, formatDateTime, formatINR, formatQty, formatRate, formatSignedINR, TODAY_ISO } from '../data/initialErpData';
@@ -708,7 +708,7 @@ export function CostEstimationPage() {
             columns={[
               {
                 label: 'Description',
-                render: ({ row: c, i }) => (isLocked ? <strong>{c.label}</strong> : <input aria-label={`Description of ${c.category}`} value={draft.additionalCosts[i].label} onChange={(e) => setCost(i, { label: e.target.value })} className={`${cell} w-full sm:min-w-52`} />),
+                render: ({ row: c, i }) => (isLocked ? <strong>{c.label}</strong> : <input aria-label={`Description of ${c.category}`} value={draft.additionalCosts[i].label} onChange={(e) => setCost(i, { label: e.target.value })} className={`${cell} w-full sm:min-w-44`} />),
               },
               {
                 label: 'Category',
@@ -786,7 +786,7 @@ export function CostEstimationPage() {
                     />
                     <span>
                       <span className="font-semibold text-slate-900">{item.label}</span>
-                      <span className="block text-xs text-slate-700 mt-0.5">{facts[item.key]}</span>
+                      <span className="block text-xs text-slate-700 mt-0.5">{whole(facts[item.key])}</span>
                     </span>
                   </label>
                 );
@@ -842,8 +842,8 @@ export function CostEstimationPage() {
               <Card title="Approved versions" note="Kept as they were approved.">
                 {draft.approvedPlans!.map((a) => (
                   <details key={a.version} className="text-xs border border-slate-200 rounded-lg p-3">
-                    <summary className="cursor-pointer"><strong>Version {a.version}</strong> by {a.approvedBy}, {formatDateTime(a.approvedAt)}: cost {formatINR(a.totalCost)}, profit {formatINR(a.expectedProfit)}</summary>
-                    <p className="mt-2 text-slate-700">Material list {a.bomVersion}. Completion {formatDateDDMMMYYYY(a.completionDate)}.</p>
+                    <summary className="cursor-pointer"><strong>Version {a.version}</strong> by {whole(`${a.approvedBy}, ${formatDateTime(a.approvedAt)}: cost ${formatINR(a.totalCost)}, profit ${formatINR(a.expectedProfit)}`)}</summary>
+                    <p className="mt-2 text-slate-700">{whole(`Material list ${a.bomVersion}. Completion ${formatDateDDMMMYYYY(a.completionDate)}.`)}</p>
                     <ul className="mt-1 space-y-0.5 tabular-nums">
                       {a.materials.map((m, i) => <li key={i}>{m.itemName}: {formatQty(m.plannedIssueQty, m.uom)} {m.uom} ({m.plannedWastagePct}% wastage)</li>)}
                     </ul>
@@ -859,7 +859,7 @@ export function CostEstimationPage() {
                   {[...draft.revisions].reverse().map((r) => (
                     <li key={r.revNo} className="py-2.5 text-xs text-slate-700">
                       <p className="font-semibold text-slate-900">{r.reason}</p>
-                      <p>{r.updatedBy}, {formatDateTime(r.timestamp)}</p>
+                      <p>{whole(`${r.updatedBy}, ${formatDateTime(r.timestamp)}`)}</p>
                       <p className="tabular-nums">Cost {formatINR(r.newTotalCost)}, profit {formatINR(r.newExpectedProfit)}{r.prevTotalCost > 0 && r.prevTotalCost !== r.newTotalCost && ` (before: ${formatINR(r.prevTotalCost)} and ${formatINR(r.prevExpectedProfit)})`}</p>
                     </li>
                   ))}

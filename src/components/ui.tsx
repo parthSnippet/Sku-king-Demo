@@ -9,13 +9,30 @@ export const inputClass =
   'w-full min-h-9 rounded-lg border border-slate-400 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100 disabled:text-slate-500';
 export const labelClass = 'block text-xs font-semibold text-slate-700 mb-1';
 
+/** Amounts, dates and numbers of records, such as +₹4,500, 30-Dec-2026 and ORD-2026-0004. */
+const PIECE = /([+-]?₹\d[\d,.]*|\b\d{2}-[A-Z][a-z]{2}-\d{4}\b|\b[A-Z0-9]{2,}(?:[-/][A-Z0-9]+)+\b)/;
+const TEXT_TAGS: unknown[] = [React.Fragment, 'p', 'span', 'strong', 'div', 'ul', 'ol', 'li'];
+
+/** The same text, but an amount, a date or a number in it is never broken into two lines. */
+export function whole(text: React.ReactNode): React.ReactNode {
+  if (typeof text === 'string') {
+    const parts = text.split(PIECE);
+    // Every second part is a piece. A very long one may still break, so that it fits on a phone.
+    return parts.length === 1 ? text : parts.map((part, i) => (i % 2 && part.length <= 28 ? <span key={i} className="whole">{part}</span> : part));
+  }
+  if (Array.isArray(text)) return React.Children.map(text, whole);
+  if (!React.isValidElement<{ children?: React.ReactNode }>(text) || !TEXT_TAGS.includes(text.type)) return text;
+  const inner = text.props.children;
+  return React.cloneElement(text, undefined, ...(Array.isArray(inner) ? inner.map(whole) : [whole(inner)]));
+}
+
 /** A field with its label above it. */
 export function Field({ label, required, hint, className = '', children }: { label: React.ReactNode; required?: boolean; hint?: React.ReactNode; className?: string; children: React.ReactNode }) {
   return (
     <label className={`block min-w-0 ${className}`}>
       <span className={labelClass}>{label}{required && <span className="text-rose-600" aria-hidden="true"> *</span>}</span>
       {children}
-      {hint && <span className="block text-xs text-slate-600 mt-0.5">{hint}</span>}
+      {hint && <span className="block text-xs text-slate-600 mt-0.5">{whole(hint)}</span>}
     </label>
   );
 }
@@ -104,7 +121,7 @@ export function Notice({ tone = 'info', children, action }: { tone?: keyof typeo
     <div className={`flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 rounded-xl border px-4 py-3 text-sm ${look}`}>
       <div className="flex min-w-0 flex-1 basis-72 items-start gap-2.5">
         <Icon className="w-5 h-5 shrink-0" />
-        <div className="min-w-0">{children}</div>
+        <div className="min-w-0">{whole(children)}</div>
       </div>
       {action && <div className="flex flex-wrap gap-2">{action}</div>}
     </div>
@@ -117,7 +134,7 @@ export function PageTitle({ title, note, children }: { title: string; note?: Rea
     <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
       <div className="min-w-0 max-w-3xl">
         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">{title}</h2>
-        {note && <p className="text-sm text-slate-600 mt-1">{note}</p>}
+        {note && <p className="text-sm text-slate-600 mt-1">{whole(note)}</p>}
       </div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </div>
@@ -224,8 +241,8 @@ export function Card({
       {(title || action) && (
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
           <div>
-            {title && <h3 className="text-base font-bold text-slate-900">{title}</h3>}
-            {note && <p className="text-xs text-slate-600 mt-0.5">{note}</p>}
+            {title && <h3 className="text-base font-bold text-slate-900">{whole(title)}</h3>}
+            {note && <p className="text-xs text-slate-600 mt-0.5">{whole(note)}</p>}
           </div>
           {action}
         </div>
@@ -265,7 +282,7 @@ export function Stat({
     <>
       <p className="text-xs text-slate-600">{label}</p>
       <p className={`text-lg font-bold tabular-nums mt-0.5 break-words ${tone}`}>{value}</p>
-      {note && <p className="text-xs text-slate-600 mt-0.5">{note}</p>}
+      {note && <p className="text-xs text-slate-600 mt-0.5">{whole(note)}</p>}
     </>
   );
   const cls = 'bg-white rounded-xl border border-slate-200 px-4 py-3 text-left min-w-0';
@@ -296,7 +313,7 @@ export function Meter({ label, pct, detail, onClick }: { label: string; pct: num
       >
         <span className={`block h-full ${width >= 100 ? 'bg-emerald-600' : 'bg-blue-700'}`} style={{ width: `${width}%` }} />
       </span>
-      {detail && <span className="block text-xs text-slate-600 mt-1">{detail}</span>}
+      {detail && <span className="block text-xs text-slate-600 mt-1">{whole(detail)}</span>}
     </>
   );
   return onClick ? (
@@ -336,7 +353,7 @@ export function RecordId({ id, date, children }: { id: string; date?: string; ch
     <span className="whitespace-nowrap">
       <strong className="text-slate-900">{id}</strong>
       {date && <span className="block text-slate-600">{date}</span>}
-      {children && <span className="block whitespace-normal text-slate-600">{children}</span>}
+      {children && <span className="block whitespace-normal text-slate-600">{whole(children)}</span>}
     </span>
   );
 }
@@ -362,7 +379,7 @@ export function DataTable<T>({
   const [limit, setLimit] = useState(ROWS_PER_STEP);
   if (rows.length === 0) return empty ? <p className="py-2 text-sm text-slate-700">{empty}</p> : null;
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="stack-table w-full text-left border-collapse text-xs">
         <thead>
           <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-700">
@@ -396,7 +413,7 @@ export function DataTable<T>({
                 const content = c.render(row);
                 return (
                   <td key={j} data-label={c.label} className={`py-2 px-2.5 align-top ${c.num ? 'text-right tabular-nums whitespace-nowrap' : isShort(content) ? 'whitespace-nowrap' : ''}`}>
-                    <div className="min-w-0">{content}</div>
+                    <div className="min-w-0">{whole(content)}</div>
                   </td>
                 );
               })}

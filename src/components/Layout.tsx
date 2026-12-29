@@ -28,6 +28,7 @@ import { formatQty } from '../data/initialErpData';
 import { ErpTab, ToastMessage } from '../types/erp';
 import { BackupDialog } from './BackupDialog';
 import { HelpGuide } from './HelpGuide';
+import { whole } from './ui';
 
 interface NavItem {
   id: ErpTab;
@@ -140,10 +141,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </button>
         </div>
 
-        <nav aria-label="Pages" className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-2.5 [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]">
+        <nav aria-label="Pages" className="flex-1 min-h-0 overflow-y-auto px-3 py-3 low:py-1 space-y-2.5 low:space-y-0.5 [scrollbar-width:thin] [scrollbar-color:var(--color-slate-600)_transparent]">
           {groups.map((g) => (
             <div key={g.title || 'start'}>
-              {g.title && <p className="px-3 mb-0.5 text-xs text-slate-400">{g.title}</p>}
+              {g.title && <p className="px-3 mb-0.5 low:mb-0 text-xs text-slate-400">{g.title}</p>}
               {g.items.map(({ id, label, hint, icon: Icon }) => (
                 <button
                   key={id}
@@ -154,7 +155,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                     show({ tab: id });
                     setMenuOpen(false);
                   }}
-                  className={`w-full text-left px-3 py-2 rounded-lg flex items-center gap-3 text-sm font-semibold cursor-pointer ${
+                  className={`w-full text-left px-3 py-2 low:py-1 rounded-lg flex items-center gap-3 text-sm font-semibold cursor-pointer ${
                     view.tab === id ? 'bg-blue-700 text-white' : 'text-slate-200 hover:bg-slate-800 hover:text-white'
                   }`}
                 >
@@ -166,7 +167,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        <div className="shrink-0 border-t border-slate-800 bg-slate-950/40 p-3 space-y-2">
+        <div className="shrink-0 border-t border-slate-800 bg-slate-950/40 p-3 low:py-1.5 space-y-2 low:space-y-1">
           <div className="sm:hidden">
             <label htmlFor="mobile-fy-select" className="block px-1 mb-1 text-xs text-slate-300">Financial year</label>
             {yearSelect('mobile-fy-select', 'w-full rounded-lg bg-slate-800 border border-slate-600 text-white px-3 py-2')}
@@ -175,7 +176,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => { setMenuOpen(false); setDialog('backup'); }}
-              className="w-full text-left px-3 py-2 rounded-lg flex items-center gap-3 text-sm font-semibold text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer"
+              className="w-full text-left px-3 py-2 low:py-1 rounded-lg flex items-center gap-3 text-sm font-semibold text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer"
             >
               <HardDriveDownload className="w-4 h-4 shrink-0 text-slate-400" />
               Backup & data
@@ -184,8 +185,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2.5 px-1">
             <span className="w-8 h-8 rounded-full bg-slate-700 text-white text-xs font-bold flex items-center justify-center shrink-0" aria-hidden="true">{initials}</span>
             <div className="min-w-0 flex-1 text-xs">
-              <p className="font-semibold text-white truncate">{user?.displayName}</p>
-              <p className="text-slate-300 truncate" title={`@${user?.username} · ${user?.shift}`}>{user?.role}</p>
+              <p className="font-semibold text-white line-clamp-2 break-words">{user?.displayName}</p>
+              <p className="text-slate-300" title={`@${user?.username} · ${user?.shift}`}>{user?.role}</p>
             </div>
             <button type="button" onClick={signOut} className="inline-flex items-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer whitespace-nowrap">
               <LogOut className="w-3.5 h-3.5" /> Sign Out
@@ -197,7 +198,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 min-[85rem]:px-8 h-14 sm:h-16 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
@@ -227,7 +228,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
         {/* The quantities of a lot must always add up. If they do not, everybody has to see it. */}
         {!reconciliationAudit.allValid && (
-          <div role="alert" className="bg-rose-700 text-white px-4 sm:px-6 lg:px-8 py-3">
+          <div role="alert" className="bg-rose-700 text-white px-4 sm:px-6 min-[85rem]:px-8 py-3">
             <div className="max-w-[1440px] mx-auto flex items-start gap-3">
               <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" />
               <div className="space-y-1 text-sm">
@@ -245,12 +246,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <main id="main" tabIndex={-1} className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 outline-none">
+        <main id="main" tabIndex={-1} className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 min-[85rem]:px-8 py-5 outline-none">
           {children}
         </main>
 
         <footer className="border-t border-slate-200 bg-white mt-auto">
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-center text-xs text-slate-600">
+          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 min-[85rem]:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-center text-xs text-slate-600">
             <p><span className="font-semibold text-slate-800">Sky King Packing</span> · Shapar Industrial Area, Rajkot, Gujarat</p>
             <p className="tabular-nums">Parth Javiya · +91 7600738033 · Signed in as {user?.displayName} ({user?.role})</p>
           </div>
@@ -268,7 +269,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <div key={toast.id} className={`pointer-events-auto border rounded-xl px-4 py-3 text-sm shadow-lg flex items-start gap-2.5 ${box}`}>
               <Icon className="w-4 h-4 mt-0.5 shrink-0" />
               <div className="flex-1 min-w-0 leading-snug">
-                <p>{toast.message}</p>
+                <p>{whole(toast.message)}</p>
                 {toast.next && !toast.next.open && <p className="mt-1 font-semibold">Next: {toast.next.title} ({toast.next.who})</p>}
                 {toast.next?.open && (
                   <button

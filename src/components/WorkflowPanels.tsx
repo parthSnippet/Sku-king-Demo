@@ -6,7 +6,7 @@ import { formatDateDDMMMYYYY } from '../data/initialErpData';
 import { CustomerOrder } from '../types/erp';
 import { isAdminRole } from '../utils/permissions';
 import { getOrderTodos, getStepIndex, getTodos, stepOf, targetFor, Todo, WORKFLOW } from '../utils/workflow';
-import { Btn, Card } from './ui';
+import { Btn, Card, whole } from './ui';
 
 function Urgency({ todo }: { todo: Todo }) {
   return (
@@ -40,20 +40,20 @@ export function TodoList() {
         <ul className="divide-y divide-slate-200 -mx-2">
           {(all ? todos : todos.slice(0, FIRST)).map((t) => (
             <li key={t.id}>
-              <button type="button" onClick={() => show(t.target)} className="group w-full text-left px-2 py-2.5 rounded-lg grid grid-cols-1 md:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_auto] gap-x-6 gap-y-1.5 md:items-center hover:bg-blue-50/60 cursor-pointer">
+              <button type="button" onClick={() => show(t.target)} className="group w-full text-left px-2 py-2.5 rounded-lg grid grid-cols-1 md:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_12.5rem] gap-x-6 gap-y-1.5 md:items-center hover:bg-blue-50/60 cursor-pointer">
                 <span className="min-w-0">
                   <span className="block text-sm font-bold text-slate-900">{t.title}</span>
-                  <span className="block text-xs text-slate-700">{t.why}</span>
+                  <span className="block text-xs text-slate-700">{whole(t.why)}</span>
                 </span>
                 <span className="min-w-0 text-xs text-slate-700">
                   {t.orderId && <span className="block"><strong className="text-slate-900">{t.orderId}</strong> {t.customerName}</span>}
                   <span className="flex flex-wrap gap-x-3 gap-y-0.5">
-                    {t.due && <span>Due {formatDateDDMMMYYYY(t.due)}</span>}
+                    {t.due && <span className="whitespace-nowrap">Due {formatDateDDMMMYYYY(t.due)}</span>}
                     <Urgency todo={t} />
                     {isAdminRole(role) && <span className="text-slate-600">For: {t.who}</span>}
                   </span>
                 </span>
-                <span className="inline-flex min-h-9 w-fit items-center gap-1.5 rounded-lg border border-blue-700 px-3 text-xs font-semibold text-blue-800 group-hover:bg-blue-700 group-hover:text-white">
+                <span className="inline-flex min-h-9 w-fit md:w-full items-center md:justify-between gap-1.5 whitespace-nowrap rounded-lg border border-blue-700 px-3 text-xs font-semibold text-blue-800 group-hover:bg-blue-700 group-hover:text-white">
                   {t.button} <ArrowRight className="w-3.5 h-3.5" />
                 </span>
               </button>
@@ -140,7 +140,7 @@ export function OrderNextStep({ order, onOpen, actions = {} }: { order: Customer
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <div className="min-w-0 flex-1 basis-72">
             <p className="text-base font-bold text-slate-900">Next: {next.title}</p>
-            <p className="text-sm text-slate-700">{next.why} <span className="whitespace-nowrap text-slate-600">Done by: {next.who}.</span></p>
+            <p className="text-sm text-slate-700">{whole(next.why)} <span className="whitespace-nowrap text-slate-600">Done by: {next.who}.</span></p>
           </div>
           {nextAction ? (
             nextAction

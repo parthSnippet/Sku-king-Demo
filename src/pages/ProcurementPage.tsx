@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { PackageCheck, Plus } from 'lucide-react';
-import { ActionForm, Badge, Btn, Card, DataTable, inputClass, LinkBtn, Modal, Notice, PageTitle, ReasonButton, SubTabs } from '../components/ui';
+import { ActionForm, Badge, Btn, Card, DataTable, inputClass, LinkBtn, Modal, Notice, PageTitle, ReasonButton, RecordId, SubTabs } from '../components/ui';
 import { useErp } from '../context/ErpContext';
 import { formatDateDDMMMYYYY, formatINR, formatQty, formatRate } from '../data/initialErpData';
 import { PurchaseOrder, PurchaseOrderItem, PurchaseRequisition, Supplier } from '../types/erp';
@@ -209,7 +209,7 @@ export function ProcurementPage() {
               rowKey={(p) => p.poId}
               empty={filter === 'all' ? 'No purchase order yet.' : 'No purchase order fits this choice.'}
               columns={[
-                { label: 'Purchase order', render: (p) => <><strong className="whitespace-nowrap text-slate-900">{p.poId}</strong><span className="block text-slate-600">{formatDateDDMMMYYYY(p.orderDate)}</span></> },
+                { label: 'Purchase order', render: (p) => <RecordId id={p.poId} date={formatDateDDMMMYYYY(p.orderDate)}>{p.orderId && 'For '}{forOrder(p.orderId)}</RecordId> },
                 { label: 'Supplier', render: (p) => <>{p.supplierName}{p.invoiceNo && <span className="block text-slate-600">Ref. {p.invoiceNo}</span>}</> },
                 {
                   label: 'Items',
@@ -220,7 +220,6 @@ export function ProcurementPage() {
                     </span>
                   )),
                 },
-                { label: 'For', render: (p) => forOrder(p.orderId) },
                 { label: 'Expected', render: (p) => <span className={`whitespace-nowrap ${isOpen(p) && p.expectedDelivery < TODAY_ISO ? 'font-bold text-rose-700' : ''}`}>{formatDateDDMMMYYYY(p.expectedDelivery)}{isOpen(p) && p.expectedDelivery < TODAY_ISO && <span className="block">late</span>}</span> },
                 { label: 'Status', render: (p) => <Badge className={PO_STYLE[p.status]}>{p.status}</Badge> },
                 { label: 'Total', num: true, render: (p) => formatINR(p.totalAmount) },

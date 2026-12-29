@@ -46,7 +46,7 @@ export function QualityPanel({ order }: { order: CustomerOrder }) {
               const inspected = Number(v.inspectedQty) || 0;
               const bad = (Number(v.rejectedQty) || 0) + (Number(v.reworkQty) || 0);
               return [
-                { name: 'batch', label: 'Batch', type: 'select', options: waiting.map((x) => ({ value: x.key, label: `${x.p.productName}, ${x.source === 'Rework' ? 'after rework' : 'new'} (${x.qty})` })) },
+                { name: 'batch', label: 'Batch', type: 'select', options: waiting.map((x) => ({ value: x.key, label: `${x.p.productName}, ${x.source === 'Rework' ? 'after rework' : 'new'} (${formatNum(x.qty)})` })) },
                 { name: 'template', label: 'Check list', type: 'select', options: templatesFor(w.p.productCode).map((t) => ({ value: t.id, label: t.name })) },
                 { name: 'inspectedQty', label: `Inspected (${w.p.uom})`, type: 'number', value: w.qty, required: true },
                 { name: 'acceptedQty', label: 'Accepted', type: 'number', value: round2(Math.max(0, inspected - bad)), required: true },
@@ -137,7 +137,7 @@ export function QualityPanel({ order }: { order: CustomerOrder }) {
             {
               label: 'Checks and remarks',
               render: (q) => (
-                <span className="block sm:min-w-48">
+                <span className="block sm:min-w-36">
                   {q.checklist.map((c) => (
                     <span key={c.parameter} className={`flex items-start gap-1 max-sm:justify-end ${c.passed ? '' : 'text-rose-700 font-semibold'}`}>
                       {c.passed ? <Check aria-label="Passed" className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-700" /> : <X aria-label="Failed" className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
@@ -231,11 +231,11 @@ export function PackagingPanel({ order }: { order: CustomerOrder }) {
               const own = boxes.find((b) => b.code.slice(0, 3) === p.productCode.slice(0, 3)) || boxes[0];
               const box = boxes.find((b) => b.code === v.packagingItemCode);
               return [
-                { name: 'itemCode', label: 'Product', type: 'select', options: ready.map((x) => ({ value: x.productCode, label: `${x.productName} (${x.open})` })) },
+                { name: 'itemCode', label: 'Product', type: 'select', options: ready.map((x) => ({ value: x.productCode, label: `${x.productName} (${formatNum(x.open)})` })) },
                 { name: 'packedQty', label: `Quantity (${p.uom})`, type: 'number', value: p.open, required: true },
                 { name: 'batchNo', label: 'Batch', value: getOrderWorkOrders(state, order).find((w) => w.productCode === p.productCode)?.batchNumber || '' },
                 { name: 'packagingItemCode', label: 'Packing material', type: 'select', value: own?.code || '', options: [{ value: '', label: 'None' }, ...boxes.map((b) => ({ value: b.code, label: b.name }))] },
-                { name: 'packagingQtyUsed', label: 'Packing material used', type: 'number', value: Number(v.packedQty) || 0, hint: box ? `In stock ${box.stockFree} ${box.uom}` : undefined },
+                { name: 'packagingQtyUsed', label: 'Packing material used', type: 'number', value: Number(v.packedQty) || 0, hint: box ? `In stock ${formatNum(box.stockFree)} ${box.uom}` : undefined },
                 { name: 'packagingLabourCost', label: 'Packing labour cost (₹)', type: 'number', value: 0 },
                 { name: 'responsibleEmployee', label: 'Packed by', type: 'select', options: state.employees.filter((e) => e.status === 'Active').map((e) => e.name) },
                 { name: 'remarks', label: 'Remarks' },
@@ -259,7 +259,7 @@ export function PackagingPanel({ order }: { order: CustomerOrder }) {
             { label: 'Entry', render: (p) => <RecordId id={p.id} date={formatDateDDMMMYYYY(p.date)} /> },
             { label: 'Product and batch', render: (p) => <>{itemName(order, p.itemCode)}<br /><span className="text-slate-600">{p.batchNo}</span></> },
             { label: 'Packed', num: true, render: (p) => formatNum(p.packedQty) },
-            { label: 'Material', render: (p) => (p.packagingItemCode ? `${p.packagingQtyUsed} x ${state.items.find((i) => i.code === p.packagingItemCode)?.name || p.packagingItemCode}` : '-') },
+            { label: 'Material', render: (p) => (p.packagingItemCode ? `${formatNum(p.packagingQtyUsed)} x ${state.items.find((i) => i.code === p.packagingItemCode)?.name || p.packagingItemCode}` : '-') },
             { label: 'Material cost', num: true, render: (p) => formatINR(p.packagingMaterialCost) },
             { label: 'Labour cost', num: true, render: (p) => formatINR(p.packagingLabourCost) },
             { label: 'Total', num: true, render: (p) => formatINR(p.totalPackagingCost) },
@@ -295,7 +295,7 @@ export function DispatchPanel({ order }: { order: CustomerOrder }) {
             fields={(v) => {
               const p = ready.find((x) => x.productCode === v.itemCode) || ready[0];
               return [
-                { name: 'itemCode', label: 'Product', type: 'select', options: ready.map((x) => ({ value: x.productCode, label: `${x.productName} (${x.open})` })) },
+                { name: 'itemCode', label: 'Product', type: 'select', options: ready.map((x) => ({ value: x.productCode, label: `${x.productName} (${formatNum(x.open)})` })) },
                 { name: 'quantity', label: `Quantity (${p.uom})`, type: 'number', value: p.open, required: true, hint: 'Lower it for a partial dispatch' },
                 { name: 'transportCompany', label: 'Transporter', required: true },
                 { name: 'vehicleNumber', label: 'Vehicle number', required: true },
@@ -323,13 +323,13 @@ export function DispatchPanel({ order }: { order: CustomerOrder }) {
           columns={[
             { label: 'Dispatch', render: (d) => <RecordId id={d.dispatchId} date={formatDateDDMMMYYYY(d.dispatchDate)} /> },
             { label: 'Product', render: (d) => itemName(order, d.itemCode) },
-            { label: 'Transport', render: (d) => <>{d.transportCompany}, {d.vehicleNumber}<br /><span className="text-slate-600">{[d.invoiceNo && `Invoice ${d.invoiceNo}`, d.trackingNo && `Tracking ${d.trackingNo}`].filter(Boolean).join(', ')}</span></> },
+            { label: 'Transport', render: (d) => <>{d.transportCompany}<span className="block text-slate-600">{d.vehicleNumber}</span><span className="block text-slate-600">{[d.invoiceNo && `Invoice ${d.invoiceNo}`, d.trackingNo && `Tracking ${d.trackingNo}`].filter(Boolean).join(', ')}</span></> },
             { label: 'Cost', num: true, render: (d) => formatINR(d.status === 'Cancelled' ? 0 : d.shippingCost + d.deliveryExpense) },
             { label: 'Dispatched', num: true, render: (d) => formatNum(d.quantity) },
             { label: 'Delivered', num: true, render: (d) => formatNum(d.deliveredQty) },
             { label: 'Pending', num: true, render: (d) => formatNum(d.status === 'Cancelled' ? 0 : d.quantity - d.deliveredQty) },
             { label: 'Status', render: (d) => <Badge>{d.status}</Badge> },
-            { label: 'Proof of delivery', render: (d) => (d.deliveries?.length ? d.deliveries.map((e) => <span key={e.id} className="block">{formatDateDDMMMYYYY(e.date)}: {e.qty}, {e.acknowledgement}, {e.podRef}</span>) : d.podRef || '-') },
+            { label: 'Proof of delivery', render: (d) => (d.deliveries?.length ? d.deliveries.map((e) => <span key={e.id} className="block">{formatDateDDMMMYYYY(e.date)}: {formatNum(e.qty)}, {e.acknowledgement}, {e.podRef}</span>) : d.podRef || '-') },
             {
               label: '',
               render: (d) =>

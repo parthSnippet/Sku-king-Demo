@@ -248,7 +248,7 @@ function LotRow({ node, depth, itemName, onMove }: { node: LotTreeNode; depth: n
           </button>
         )}
         <div className="min-w-0 flex-1 basis-40 sm:basis-56">
-          <p><strong>{itemName(lot.itemCode)}</strong> <span className="text-slate-600">{lot.lotId}</span></p>
+          <p><strong>{itemName(lot.itemCode)}</strong> <span className="whitespace-nowrap text-slate-600">{lot.lotId}</span></p>
           <p className="text-slate-600">{facts.join(', ')}</p>
         </div>
         <p className="tabular-nums"><strong>{q(nodeActiveQty)}</strong> now in: {lot.currentOpSeq === 0 ? 'Waiting to start' : node.opLabel.replace(/^.* · /, '')}</p>

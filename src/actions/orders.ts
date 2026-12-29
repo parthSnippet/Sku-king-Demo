@@ -30,6 +30,7 @@ import {
   attempt,
   audit,
   fail,
+  figure,
   findItem,
   findOrder,
   fyYear,
@@ -257,7 +258,7 @@ export function createCustomerOrder(
     next = { ...next, orderEstimates: [buildDefaultOrderEstimate(order, next, start), ...next.orderEstimates] };
     next = syncOrderEstimateFigures(next, orderId);
     next = refreshOrder(next, orderId, actor, `Cost estimate prepared from ${snap.bomVersionSnapshot}.`);
-    next = audit(next, actor, 'CREATE', 'CustomerOrder', orderId, `Order for ${customerName}: ${lines.map((l) => `${l.qty} ${l.uom} ${l.productCode}`).join(', ')} (${formatRate(header.orderValue)}).`);
+    next = audit(next, actor, 'CREATE', 'CustomerOrder', orderId, `Order for ${customerName}: ${lines.map((l) => `${figure(l.qty)} ${l.uom} ${l.productCode}`).join(', ')} (${formatRate(header.orderValue)}).`);
     const missing = lines.filter((l) => !snap.bomSnapshot.some((b) => b.parentCode === l.productCode));
     return {
       state: next,
@@ -339,7 +340,7 @@ export function deleteCustomerOrder(state: ErpPersistentState, orderId: string, 
       customerOrders: state.customerOrders.filter((o) => o.orderId !== orderId),
       orderEstimates: state.orderEstimates.filter((e) => e.orderId !== orderId),
     };
-    const what = orderLines(order).map((l) => `${l.qty} ${l.uom} ${l.productName}`).join(', ');
+    const what = orderLines(order).map((l) => `${figure(l.qty)} ${l.uom} ${l.productName}`).join(', ');
     return {
       state: audit(next, actor, 'DELETE', 'CustomerOrder', orderId, `Deleted order without transactions: ${order.customerName}, ${what}, ${formatRate(order.orderValue)}. ${reason}`),
       message: `Deleted ${orderId}.`,

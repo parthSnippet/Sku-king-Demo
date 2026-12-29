@@ -28,6 +28,9 @@
   --text-xs--line-height: calc(1.1875 / 0.8125);
 }
 
+/* A laptop with a low window: the menu at the side moves together, so that all pages can be seen in it. */
+@custom-variant low (@media (width >= 64rem) and (height < 48rem));
+
 @layer base {
   /* Whatever is scrolled to stops below the page header and above the bar with the Save button. */
   html {
@@ -142,6 +145,23 @@ body:has([role="dialog"]) .messages {
   body:has([role="dialog"]) .messages {
     inset: 0.75rem auto auto 50%;
     translate: -50% 0;
+  }
+}
+
+/* An amount, a date or a number of a record stays on one line. */
+.whole {
+  white-space: nowrap;
+}
+
+/* On a tablet it is more important that the columns of a table fit. */
+@media (width >= 40rem) and (width < 80rem) {
+  td .whole {
+    white-space: inherit;
+  }
+}
+@media (width >= 40rem) and (width < 96rem) {
+  .stack-table :is(th, td) {
+    padding-inline: 0.5rem;
   }
 }
 

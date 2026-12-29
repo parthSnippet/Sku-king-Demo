@@ -5,7 +5,7 @@ import { DispatchPanel, FinishedGoodsPanel, PackagingPanel, QualityPanel } from 
 import { OrderCharts } from '../components/OrderCharts';
 import { OrderFormModal } from '../components/OrderFormModal';
 import { ConsumptionPanel, EstimatedVsActual, ExecutionSummary, MaterialActions, OperationsPanel, WorkOrderPanel } from '../components/ProductionPanels';
-import { ActionForm, Badge, Btn, Card, DataTable, GroupedTabs, inputClass, Meter, Notice, ReasonButton, RecordId, Stat, TabGroup } from '../components/ui';
+import { ActionForm, Badge, Btn, Card, DataTable, GroupedTabs, inputClass, Meter, Notice, ReasonButton, RecordId, Stat, TabGroup, whole } from '../components/ui';
 import { OrderNextStep } from '../components/WorkflowPanels';
 import { useErp } from '../context/ErpContext';
 import { formatDateDDMMMYYYY, formatDateTime, formatINR, formatQty, formatRate, formatSignedINR, plainWords } from '../data/initialErpData';
@@ -89,7 +89,7 @@ function Figure({ label, value, note, tone = 'text-slate-900', onClick }: { labe
     <button type="button" onClick={onClick} className="flex flex-col justify-start bg-white px-3 sm:px-4 py-2.5 text-left min-w-0 hover:bg-blue-50 cursor-pointer">
       <span className="block text-xs text-slate-600">{label}</span>
       <span className={`block text-base font-bold tabular-nums break-words ${tone}`}>{value}</span>
-      {note && <span className="block text-xs text-slate-600">{note}</span>}
+      {note && <span className="block text-xs text-slate-600">{whole(note)}</span>}
     </button>
   );
 }
