@@ -64,6 +64,26 @@ export const ROLE_PERMISSIONS: Record<UserRole, ErpPermission[]> = {
   Operator: ['record_production'],
 };
 
+/** What a permission allows, in plain words. */
+export const PERMISSION_LABEL: Record<ErpPermission, string> = {
+  manage_orders: 'customers and orders',
+  manage_estimates: 'cost estimates',
+  approve_estimates: 'approval of plans and material lists',
+  release_qc: 'release of goods on hold',
+  manage_products: 'products and material lists',
+  manage_inventory: 'stock',
+  manage_procurement: 'purchases',
+  manage_production: 'production and machines',
+  record_production: 'production progress',
+  manage_workforce: 'employees and working hours',
+  manage_qc: 'quality checks',
+  manage_dispatch: 'packing and delivery',
+  manage_finance: 'expenses and payments',
+  manage_users: 'logins',
+  view_reports: 'reports',
+  reset_data: 'restoring and resetting data',
+};
+
 export function hasPermission(role: UserRole | undefined, permission: ErpPermission): boolean {
   if (!role) return false;
   return (ROLE_PERMISSIONS[role] || []).includes(permission);

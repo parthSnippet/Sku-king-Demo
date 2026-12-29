@@ -1,706 +1,438 @@
-import { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Download } from 'lucide-react';
+import { Btn, Card, Column, DataTable, GroupedTabs, inputClass, PageTitle, TabGroup } from '../components/ui';
 import { useErp } from '../context/ErpContext';
-import { formatDateDDMMMYYYY, formatINR, formatQty, formatRate, formatSignedINR } from '../data/initialErpData';
-import { calculateOrderCostBreakdown, downloadCsv } from '../utils/costingEngine';
-import { getMaterialPositions, newestTransactions } from '../utils/orderProgress';
+import { formatDateDDMMMYYYY, formatDateTime, formatINR, formatNum, formatQty, formatRate, formatSignedINR, plainWords } from '../data/initialErpData';
+import { calculateOrderCostBreakdown, downloadCsv, OrderCostBreakdown } from '../utils/costingEngine';
+import { getMaterialPositions, MaterialPosition, newestFirst, newestTransactions, round2 } from '../utils/orderProgress';
+import { AuditLogEntry, CustomerOrder, DispatchRecord, ErpPersistentState, InventoryTransaction, ItemMaster, LabourEntry, MachineUsageLog, PackagingRecord, PurchaseOrder, WastageLog } from '../types/erp';
 
-type ReportId =
-  | 'order-pl'
-  | 'inv-val'
-  | 'stock-mov'
-  | 'consumption'
-  | 'purchase'
-  | 'labour'
-  | 'machine'
-  | 'wastage'
-  | 'packaging'
-  | 'delivery'
-  | 'customer-sales'
-  | 'audit';
+const GROUPS: TabGroup[] = [
+  { id: 'money', label: 'Orders and money', tabs: [{ id: 'order-pl', label: 'Order profit and loss' }, { id: 'customer-sales', label: 'Customer sales' }] },
+  {
+    id: 'material',
+    label: 'Material',
+    tabs: [
+      { id: 'inv-val', label: 'Inventory valuation' },
+      { id: 'stock-mov', label: 'Stock movements' },
+      { id: 'consumption', label: 'Material consumption' },
+      { id: 'purchase', label: 'Purchases' },
+      { id: 'wastage', label: 'Wastage and rejections' },
+    ],
+  },
+  { id: 'production', label: 'Production', tabs: [{ id: 'labour', label: 'Labour cost' }, { id: 'machine', label: 'Machine use' }] },
+  { id: 'delivery-group', label: 'Packing and delivery', tabs: [{ id: 'packaging', label: 'Packaging cost' }, { id: 'delivery', label: 'Delivery expenses' }] },
+  { id: 'control', label: 'Control', tabs: [{ id: 'audit', label: 'Audit log' }] },
+];
 
-export function ReportsPage() {
-  const { state, addToast, openOrderDetails } = useErp();
-  const [report, setReport] = useState<ReportId>('order-pl');
+interface Col<T> {
+  label: string;
+  /** The heading in the table, if the name in the CSV file is too technical there. */
+  head?: string;
+  /** The plain value, for the CSV file and the search. */
+  value: (row: T) => string | number;
+  /** How the table shows it, if not as the plain value. */
+  show?: (row: T) => React.ReactNode;
+  num?: boolean;
+  /** Writes the total of the column below the table. */
+  sum?: (total: number) => string;
+  /** Left out of the table to keep it readable. */
+  csvOnly?: boolean;
+}
+
+/** One report: the table, its search and its CSV file all come from the same list of columns. */
+function Report<T>({ title, note, file, rows, rowKey, cols, empty, onRowClick }: { title: string; note: string; file: string; rows: T[]; rowKey: (row: T) => string; cols: Array<Col<T>>; empty: string; onRowClick?: (row: T) => void }) {
+  const { addToast } = useErp();
   const [search, setSearch] = useState('');
-
   const q = search.trim().toLowerCase();
-
-  const orderPlRows = useMemo(() => {
-    return state.customerOrders
-      .filter((o) => !q || o.orderId.toLowerCase().includes(q) || o.customerName.toLowerCase().includes(q) || o.productName.toLowerCase().includes(q) || o.status.toLowerCase().includes(q))
-      .map((o) => ({ order: o, brk: calculateOrderCostBreakdown(o, state) }));
-  }, [state, q]);
-
-  const invValRows = useMemo(
-    () =>
-      state.items.filter(
-        (i) =>
-          !q ||
-          i.code.toLowerCase().includes(q) ||
-          i.name.toLowerCase().includes(q) ||
-          (i.category || i.type).toLowerCase().includes(q)
-      ),
-    [state.items, q]
-  );
-
-  const stockMovRows = useMemo(
-    () =>
-      newestTransactions(state).filter(
-        (t) =>
-          !q ||
-          t.id.toLowerCase().includes(q) ||
-          t.type.toLowerCase().includes(q) ||
-          t.itemCode.toLowerCase().includes(q) ||
-          t.performedBy.toLowerCase().includes(q) ||
-          t.referenceId.toLowerCase().includes(q)
-      ),
-    [state.inventoryTransactions, q]
-  );
-
-  const consumptionRows = useMemo(
-    () =>
-      state.customerOrders
-        .flatMap((order) => getMaterialPositions(state, order).map((m) => ({ order, m })))
-        .filter(({ order, m }) => m.issuedQty > 0 && (!q || [order.orderId, order.customerName, m.itemCode, m.itemName].some((x) => x.toLowerCase().includes(q)))),
-    [state, q]
-  );
-
-  const purchaseRows = useMemo(
-    () =>
-      state.purchaseOrders.filter(
-        (p) =>
-          !q ||
-          p.poId.toLowerCase().includes(q) ||
-          p.supplierName.toLowerCase().includes(q) ||
-          (p.orderId || '').toLowerCase().includes(q) ||
-          p.status.toLowerCase().includes(q)
-      ),
-    [state.purchaseOrders, q]
-  );
-
-  const labourRows = useMemo(
-    () =>
-      state.labourEntries.filter(
-        (l) =>
-          !q ||
-          l.employeeName.toLowerCase().includes(q) ||
-          l.woNumber.toLowerCase().includes(q) ||
-          l.operationCode.toLowerCase().includes(q) ||
-          (l.orderId || '').toLowerCase().includes(q)
-      ),
-    [state.labourEntries, q]
-  );
-
-  const machineRows = useMemo(
-    () =>
-      state.machineUsageLogs.filter(
-        (m) =>
-          !q ||
-          m.machineId.toLowerCase().includes(q) ||
-          m.machineName.toLowerCase().includes(q) ||
-          m.woNumber.toLowerCase().includes(q) ||
-          (m.orderId || '').toLowerCase().includes(q)
-      ),
-    [state.machineUsageLogs, q]
-  );
-
-  const wastageRows = useMemo(
-    () =>
-      state.wastageLogs.filter(
-        (w) =>
-          !q ||
-          w.id.toLowerCase().includes(q) ||
-          w.woNumber.toLowerCase().includes(q) ||
-          w.itemCode.toLowerCase().includes(q) ||
-          w.stageName.toLowerCase().includes(q) ||
-          w.scrapType.toLowerCase().includes(q)
-      ),
-    [state.wastageLogs, q]
-  );
-
-  const packagingRows = useMemo(
-    () =>
-      state.packagingRecords.filter(
-        (p) =>
-          !q ||
-          p.id.toLowerCase().includes(q) ||
-          p.orderId.toLowerCase().includes(q) ||
-          p.itemCode.toLowerCase().includes(q) ||
-          p.responsibleEmployee.toLowerCase().includes(q)
-      ),
-    [state.packagingRecords, q]
-  );
-
-  const deliveryRows = useMemo(
-    () =>
-      state.dispatchRecords.filter(
-        (d) =>
-          !q ||
-          d.dispatchId.toLowerCase().includes(q) ||
-          d.orderId.toLowerCase().includes(q) ||
-          d.transportCompany.toLowerCase().includes(q) ||
-          d.status.toLowerCase().includes(q)
-      ),
-    [state.dispatchRecords, q]
-  );
-
-  const customerSalesRows = useMemo(() => {
-    const map = state.customerOrders.filter((o) => o.status !== 'Cancelled').reduce((acc, o) => {
-      const brk = calculateOrderCostBreakdown(o, state);
-      const prev = acc.get(o.customerName) || { orders: 0, sales: 0, cost: 0, revenue: 0, dispatchedCost: 0, profit: 0, expected: 0 };
-      acc.set(o.customerName, {
-        orders: prev.orders + 1,
-        sales: prev.sales + brk.netOrderRevenue,
-        cost: prev.cost + brk.totalActualOrderCost,
-        revenue: prev.revenue + brk.realizedRevenue,
-        dispatchedCost: prev.dispatchedCost + brk.costOfDispatched,
-        profit: prev.profit + (brk.isRealised ? brk.netProfit : 0),
-        expected: prev.expected + (brk.isRealised ? 0 : brk.netProfit),
-      });
-      return acc;
-    }, new Map<string, { orders: number; sales: number; cost: number; revenue: number; dispatchedCost: number; profit: number; expected: number }>());
-    return Array.from(map.entries()).filter(
-      ([name]) => !q || name.toLowerCase().includes(q)
-    );
-  }, [state, q]);
-
-  const auditRows = useMemo(
-    () =>
-      state.auditLogs.filter(
-        (a) =>
-          !q ||
-          a.user.toLowerCase().includes(q) ||
-          a.role.toLowerCase().includes(q) ||
-          a.action.toLowerCase().includes(q) ||
-          a.entityType.toLowerCase().includes(q) ||
-          a.entityId.toLowerCase().includes(q) ||
-          a.details.toLowerCase().includes(q)
-      ),
-    [state.auditLogs, q]
-  );
-
-  const handleExportCurrentCsv = () => {
-    if (report === 'order-pl') {
-      downloadCsv(
-        'order-profit-loss-report.csv',
-        ['Order ID', 'Customer', 'Product', 'Qty', 'Order Value', 'Estimated Cost', 'Mfg Cost', 'Direct Order Cost', 'Total Cost', 'Net Profit', 'Margin %', 'Status', 'Profit Based On', 'Revenue Counted', 'Cost Counted'],
-        orderPlRows.map(({ order, brk }) => [
-          order.orderId,
-          order.customerName,
-          order.productName,
-          order.orderQty,
-          order.orderValue,
-          brk.estimatedTotalCost,
-          brk.manufacturingCost,
-          brk.directOrderCost,
-          brk.totalActualOrderCost,
-          brk.netProfit,
-          brk.profitMarginPct,
-          order.status,
-          order.status === 'Cancelled' ? 'Cancelled' : brk.isRealised ? 'Dispatched goods' : 'Expected',
-          brk.profitRevenue,
-          brk.profitCost,
-        ])
-      );
-    } else if (report === 'inv-val') {
-      downloadCsv(
-        'inventory-valuation-report.csv',
-        ['Item Code', 'Name', 'Category', 'UOM', 'Physical', 'Reserved', 'Avg Cost', 'Stock Value'],
-        invValRows.map((i) => [
-          i.code,
-          i.name,
-          i.category || i.type,
-          i.uom,
-          i.stockFree,
-          i.reservedStock || 0,
-          i.avgCost || i.unitRate,
-          Math.round(i.stockFree * (i.avgCost || i.unitRate)),
-        ])
-      );
-    } else if (report === 'stock-mov') {
-      downloadCsv(
-        'stock-movement-report.csv',
-        ['TXN ID', 'Date', 'Type', 'Item', 'Change', 'Before', 'After', 'Value', 'Ref', 'Performed By', 'Reserve Change'],
-        stockMovRows.map((t) => [
-          t.id, t.txnDate, t.type, t.itemCode, t.qtyChange, t.beforeQty, t.afterQty, t.totalValue, t.referenceId, t.performedBy, t.reserveChange || 0,
-        ])
-      );
-    } else if (report === 'consumption') {
-      downloadCsv(
-        'material-consumption-report.csv',
-        ['Order ID', 'Customer', 'Item', 'Name', 'UOM', 'Planned', 'Issued', 'Returned', 'Used', 'Wasted', 'Recoverable Scrap', 'On Shop Floor', 'Planned Cost', 'Actual Cost', 'Difference'],
-        consumptionRows.map(({ order, m }) => [
-          order.orderId, order.customerName, m.itemCode, m.itemName, m.uom, m.plannedIssueQty, m.issuedQty, m.returnedQty, m.usedQty, m.wastageQty, m.recoverableQty, m.onFloorQty,
-          Number((m.netIssuedValue - m.costVariance).toFixed(2)), m.netIssuedValue, m.costVariance,
-        ])
-      );
-    } else if (report === 'purchase') {
-      downloadCsv(
-        'purchase-report.csv',
-        ['PO ID', 'Supplier', 'Order Ref', 'Date', 'Subtotal', 'Tax', 'Freight', 'Total', 'Status', 'Payment'],
-        purchaseRows.map((p) => [
-          p.poId, p.supplierName, p.orderId || 'Stock', p.orderDate, p.subtotal, p.taxAmount, p.freightCost, p.totalAmount, p.status, p.paymentStatus,
-        ])
-      );
-    } else if (report === 'labour') {
-      downloadCsv(
-        'employee-labour-report.csv',
-        ['ID', 'Date', 'Employee', 'WO', 'Op', 'Reg Hrs', 'OT Hrs', 'Rate', 'Total Cost'],
-        labourRows.map((l) => [l.id, l.date, l.employeeName, l.woNumber, l.operationCode, l.regularHours, l.overtimeHours, l.hourlyRate, l.totalCost])
-      );
-    } else if (report === 'machine') {
-      downloadCsv(
-        'machine-utilization-report.csv',
-        ['ID', 'Date', 'Machine ID', 'Machine Name', 'Order', 'WO', 'Actual Hrs', 'Downtime Hrs', 'Energy kWh', 'Operating Cost', 'Maintenance Cost', 'Total Cost'],
-        machineRows.map((m) => [
-          m.id, m.date, m.machineId, m.machineName, m.orderId || '', m.woNumber, m.actualHours, m.downtimeHours, m.energyKwh, m.operatingCost, m.maintenanceCost, m.operatingCost + m.maintenanceCost,
-        ])
-      );
-    } else if (report === 'wastage') {
-      downloadCsv(
-        'wastage-rejections-report.csv',
-        ['ID', 'Date', 'WO', 'Item', 'Stage', 'Scrap Type', 'Wastage Qty', 'UOM', 'Rate', 'Cost'],
-        wastageRows.map((w) => [
-          w.id, w.loggedAt, w.woNumber, w.itemCode, w.stageName, w.scrapType, w.wastageQty, w.uom, w.ratePerUnit, w.wastageQty * w.ratePerUnit,
-        ])
-      );
-    } else if (report === 'packaging') {
-      downloadCsv(
-        'packaging-cost-report.csv',
-        ['ID', 'Date', 'Order', 'Batch', 'Item', 'Packed Qty', 'Material Cost', 'Labour Cost', 'Total Cost', 'Handled By'],
-        packagingRows.map((p) => [
-          p.id, p.date, p.orderId, p.batchNo, p.itemCode, p.packedQty, p.packagingMaterialCost, p.packagingLabourCost, p.totalPackagingCost, p.responsibleEmployee,
-        ])
-      );
-    } else if (report === 'delivery') {
-      downloadCsv(
-        'delivery-expenses-report.csv',
-        ['Dispatch ID', 'Date', 'Order', 'Transporter', 'Vehicle', 'Qty', 'Delivered Qty', 'Shipping Cost', 'Delivery Expense', 'Total', 'Status'],
-        deliveryRows.map((d) => [
-          d.dispatchId, d.dispatchDate, d.orderId, d.transportCompany, d.vehicleNumber, d.quantity, d.deliveredQty, d.shippingCost, d.deliveryExpense, d.shippingCost + d.deliveryExpense, d.status,
-        ])
-      );
-    } else if (report === 'customer-sales') {
-      downloadCsv(
-        'customer-sales-report.csv',
-        ['Customer', 'Orders', 'Total Sales Value', 'Total Cost', 'Net Profit', 'Dispatched Revenue', 'Cost of Dispatched', 'Expected Profit on Undispatched Orders'],
-        customerSalesRows.map(([name, s]) => [name, s.orders, s.sales, s.cost, s.profit, s.revenue, s.dispatchedCost, s.expected])
-      );
-    } else if (report === 'audit') {
-      downloadCsv(
-        'audit-log-report.csv',
-        ['ID', 'Timestamp', 'User', 'Role', 'Action', 'Entity', 'Entity ID', 'Details'],
-        auditRows.map((a) => [a.id, a.timestamp, a.user, a.role, a.action, a.entityType, a.entityId, a.details])
-      );
-    }
-    addToast('Downloaded CSV report.', 'success');
-  };
-
-  const reportTabs: Array<{ id: ReportId; label: string }> = [
-    { id: 'order-pl', label: 'Order P&L' },
-    { id: 'inv-val', label: 'Inventory Valuation' },
-    { id: 'stock-mov', label: 'Stock Movements' },
-    { id: 'consumption', label: 'Material Consumption' },
-    { id: 'purchase', label: 'Purchases' },
-    { id: 'labour', label: 'Labour Cost' },
-    { id: 'machine', label: 'Machine Utilization' },
-    { id: 'wastage', label: 'Wastage & Rejections' },
-    { id: 'packaging', label: 'Packaging Cost' },
-    { id: 'delivery', label: 'Delivery Expenses' },
-    { id: 'customer-sales', label: 'Customer Sales' },
-    { id: 'audit', label: 'Audit Logs' },
-  ];
+  const found = q ? rows.filter((r) => cols.some((c) => String(c.value(r)).toLowerCase().includes(q))) : rows;
+  const shown = cols.filter((c) => !c.csvOnly);
+  const columns: Array<Column<T>> = shown.map((c) => ({ label: c.head || c.label, num: c.num, render: c.show || c.value }));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Reports, Analytics & Audit Logs
-          </h2>
-          <p className="text-sm text-slate-500 mt-1">
-            Live database-derived manufacturing, inventory, procurement, labour, dispatch, and profitability reports with CSV export.
-          </p>
+    <Card
+      title={title}
+      note={note}
+      action={
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
+          <input type="search" aria-label="Search in this report" placeholder="Search in this report" value={search} onChange={(e) => setSearch(e.target.value)} className={`${inputClass} sm:w-56`} />
+          <Btn
+            tone="primary"
+            disabled={found.length === 0}
+            onClick={() => {
+              downloadCsv(`${file}.csv`, cols.map((c) => c.label), found.map((r) => cols.map((c) => c.value(r))));
+              addToast(`${title}: ${found.length} ${found.length === 1 ? 'line' : 'lines'} saved as a CSV file. It opens in Excel.`, 'success');
+            }}
+          >
+            <Download className="w-4 h-4" /> Export CSV
+          </Btn>
         </div>
+      }
+    >
+      <DataTable
+        rows={found}
+        rowKey={rowKey}
+        empty={q ? 'Nothing fits this search.' : empty}
+        onRowClick={onRowClick}
+        columns={columns}
+        footer={
+          shown.some((c) => c.sum) && (
+            <tr>
+              {shown.map((c, i) => (
+                <td key={c.label} data-label={c.head || c.label} className={`py-2 px-2.5 ${c.num ? 'text-right tabular-nums whitespace-nowrap' : ''}`}>
+                  {i === 0 ? 'Total' : c.sum ? c.sum(found.reduce((s, r) => s + Number(c.value(r)), 0)) : null}
+                </td>
+              ))}
+              {onRowClick && <td />}
+            </tr>
+          )
+        }
+      />
+    </Card>
+  );
+}
 
-        <button
-          type="button"
-          onClick={handleExportCurrentCsv}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
-        >
-          <Download className="w-4 h-4" />
-          <span>Export CSV</span>
-        </button>
-      </div>
+/** Codes and dates stay on one line. */
+const oneLine = (x: React.ReactNode) => (typeof x === 'string' && x.length <= 20 && !x.includes(' ') ? 'whitespace-nowrap' : '');
+const two = (main: React.ReactNode, below: React.ReactNode) => (
+  <>
+    {oneLine(main) ? <span className="whitespace-nowrap">{main}</span> : main}
+    {below && <span className={`block text-slate-600 ${oneLine(below)}`}>{below}</span>}
+  </>
+);
+const idCell = (id: string, date?: string) => two(<strong className="whitespace-nowrap text-slate-900">{id}</strong>, date && formatDateDDMMMYYYY(date));
+const signed = (n: number, text: string) => `${n > 0 ? '+' : ''}${text}`;
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1 p-1 bg-slate-200/70 rounded-lg">
-          {reportTabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setReport(t.id)}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                report === t.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter records..."
-          aria-label="Filter report records"
-          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs sm:text-sm"
-        />
-      </div>
+const customerSales = (state: ErpPersistentState) => {
+  const byName = new Map<string, { name: string; orders: number; sales: number; cost: number; revenue: number; dispatchedCost: number; profit: number; expected: number }>();
+  for (const o of state.customerOrders.filter((x) => x.status !== 'Cancelled')) {
+    const b = calculateOrderCostBreakdown(o, state);
+    const s = byName.get(o.customerName) || { name: o.customerName, orders: 0, sales: 0, cost: 0, revenue: 0, dispatchedCost: 0, profit: 0, expected: 0 };
+    byName.set(o.customerName, {
+      ...s,
+      orders: s.orders + 1,
+      sales: s.sales + b.netOrderRevenue,
+      cost: s.cost + b.totalActualOrderCost,
+      revenue: s.revenue + b.realizedRevenue,
+      dispatchedCost: s.dispatchedCost + b.costOfDispatched,
+      profit: s.profit + (b.isRealised ? b.netProfit : 0),
+      expected: s.expected + (b.isRealised ? 0 : b.netProfit),
+    });
+  }
+  return [...byName.values()].sort((a, b) => b.sales - a.sales);
+};
 
-      <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="overflow-x-auto">
-          {report === 'order-pl' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Order</th>
-                  <th className="py-3 px-4">Customer & Product</th>
-                  <th className="py-3 px-4 text-right">Order Value</th>
-                  <th className="py-3 px-4 text-right">Estimated Cost</th>
-                  <th className="py-3 px-4 text-right">Mfg Cost</th>
-                  <th className="py-3 px-4 text-right">Total Cost</th>
-                  <th className="py-3 px-4 text-right">Net Profit / Margin</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                {orderPlRows.map(({ order, brk }) => (
-                  <tr key={order.orderId} className="hover:bg-slate-50 cursor-pointer" onClick={() => openOrderDetails(order.orderId, 'costs')}>
-                    <td className="py-3 px-4 font-bold text-blue-800">{order.orderId}</td>
-                    <td className="py-3 px-4 font-sans">{order.customerName} — {order.productName}</td>
-                    <td className="py-3 px-4 text-right">{formatINR(order.orderValue)}</td>
-                    <td className="py-3 px-4 text-right">{formatINR(brk.estimatedTotalCost)}</td>
-                    <td className="py-3 px-4 text-right">{formatINR(brk.manufacturingCost)}</td>
-                    <td className="py-3 px-4 text-right">{formatINR(brk.totalActualOrderCost)}</td>
-                    <td className={`py-3 px-4 text-right font-bold ${brk.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
-                      {formatSignedINR(brk.netProfit)} ({brk.profitMarginPct}%)
-                      <span className="block font-normal text-slate-500 whitespace-nowrap">
-                        {formatINR(brk.profitRevenue)} - {formatINR(brk.profitCost)}
-                      </span>
-                      <span className="block font-sans font-normal text-slate-500">{order.status === 'Cancelled' ? 'cancelled' : brk.isRealised ? 'on dispatched goods' : 'expected'}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+export function ReportsPage() {
+  const { state, view, show, openOrderDetails } = useErp();
+  const report = GROUPS.flatMap((g) => g.tabs).find((t) => t.id === view.section)?.id || 'order-pl';
+  const itemName = (code: string) => state.items.find((i) => i.code === code)?.name || code;
+  const itemCell = (code: string) => two(<strong>{itemName(code)}</strong>, code);
+  const profit = (n: number, text: string) => <strong className={n >= 0 ? 'text-emerald-700' : 'text-rose-700'}>{text}</strong>;
 
-          {report === 'inv-val' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Item</th>
-                  <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4 text-right">Physical</th>
-                  <th className="py-3 px-4 text-right">Reserved</th>
-                  <th className="py-3 px-4 text-right">Avg Cost</th>
-                  <th className="py-3 px-4 text-right">Total Value</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                {invValRows.map((i) => (
-                    <tr key={i.code}>
-                      <td className="py-2.5 px-4 font-sans"><strong>{i.code}</strong> · {i.name}</td>
-                      <td className="py-2.5 px-4 font-sans">{i.category || i.type}</td>
-                      <td className="py-2.5 px-4 text-right">{formatQty(i.stockFree, i.uom)} {i.uom}</td>
-                      <td className="py-2.5 px-4 text-right">{formatQty(i.reservedStock || 0, i.uom)}</td>
-                      <td className="py-2.5 px-4 text-right">{formatRate(i.avgCost || i.unitRate)}</td>
-                      <td className="py-2.5 px-4 text-right font-bold">{formatINR(i.stockFree * (i.avgCost || i.unitRate))}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          )}
+  const content: Record<string, () => React.ReactNode> = {
+    'order-pl': () => (
+      <Report<{ order: CustomerOrder; b: OrderCostBreakdown }>
+        title="Order profit and loss"
+        note="Before anything is dispatched, the profit is the expected one."
+        file="order-profit-loss-report"
+        rows={state.customerOrders.map((order) => ({ order, b: calculateOrderCostBreakdown(order, state) }))}
+        rowKey={({ order }) => order.orderId}
+        empty="No orders yet."
+        onRowClick={({ order }) => openOrderDetails(order.orderId, 'costs')}
+        cols={[
+          { label: 'Order', value: ({ order }) => order.orderId, show: ({ order }) => two(<strong className="whitespace-nowrap text-blue-800">{order.orderId}</strong>, order.status) },
+          { label: 'Customer', value: ({ order }) => order.customerName, show: ({ order }) => two(order.customerName, order.productName) },
+          { label: 'Product', csvOnly: true, value: ({ order }) => order.productName },
+          { label: 'Quantity', csvOnly: true, value: ({ order }) => order.orderQty },
+          { label: 'Order value', num: true, value: ({ b }) => b.netOrderRevenue, show: ({ b }) => formatINR(b.netOrderRevenue), sum: formatINR },
+          { label: 'Value before discount and changes', csvOnly: true, value: ({ order }) => order.orderValue },
+          { label: 'Estimated cost', num: true, value: ({ b }) => b.estimatedTotalCost, show: ({ b }) => formatINR(b.estimatedTotalCost), sum: formatINR },
+          { label: 'Production cost', num: true, value: ({ b }) => b.manufacturingCost, show: ({ b }) => formatINR(b.manufacturingCost), sum: formatINR },
+          { label: 'Direct order cost', csvOnly: true, value: ({ b }) => b.directOrderCost },
+          { label: 'Total cost so far', num: true, value: ({ b }) => b.totalActualOrderCost, show: ({ b }) => formatINR(b.totalActualOrderCost), sum: formatINR },
+          {
+            label: 'Profit', num: true, value: ({ b }) => b.netProfit,
+            show: ({ order, b }) => two(profit(b.netProfit, `${formatSignedINR(b.netProfit)} (${b.profitMarginPct}%)`), order.status === 'Cancelled' ? 'order cancelled' : b.isRealised ? 'on dispatched goods' : 'expected'),
+          },
+          { label: 'Margin %', csvOnly: true, value: ({ b }) => b.profitMarginPct },
+          { label: 'Status', csvOnly: true, value: ({ order }) => order.status },
+          { label: 'Profit based on', csvOnly: true, value: ({ order, b }) => (order.status === 'Cancelled' ? 'Cancelled' : b.isRealised ? 'Dispatched goods' : 'Expected') },
+          { label: 'Revenue counted', csvOnly: true, value: ({ b }) => b.profitRevenue },
+          { label: 'Cost counted', csvOnly: true, value: ({ b }) => b.profitCost },
+        ]}
+      />
+    ),
 
-          {report === 'stock-mov' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">ID & Date</th>
-                  <th className="py-3 px-4">Type</th>
-                  <th className="py-3 px-4">Item</th>
-                  <th className="py-3 px-4 text-right">Delta</th>
-                  <th className="py-3 px-4 text-right">Reserved</th>
-                  <th className="py-3 px-4 text-right">Before → After</th>
-                  <th className="py-3 px-4">By / Ref</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {stockMovRows.map((t) => (
-                  <tr key={t.id}>
-                    <td className="py-2.5 px-4">{t.id} · {formatDateDDMMMYYYY(t.txnDate)}</td>
-                    <td className="py-2.5 px-4 font-sans font-semibold">{t.type}</td>
-                    <td className="py-2.5 px-4">{t.itemCode}</td>
-                    <td className={`py-2.5 px-4 text-right font-bold ${t.qtyChange > 0 ? 'text-emerald-700' : t.qtyChange < 0 ? 'text-rose-700' : 'text-slate-500'}`}>{t.qtyChange > 0 ? '+' : ''}{t.qtyChange} {t.uom}</td>
-                    <td className="py-2.5 px-4 text-right">{t.reserveChange ? `${t.reserveChange > 0 ? '+' : ''}${t.reserveChange}` : '-'}</td>
-                    <td className="py-2.5 px-4 text-right">{t.beforeQty} → {t.afterQty}</td>
-                    <td className="py-2.5 px-4 font-sans">{t.performedBy} ({t.referenceId})</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    'customer-sales': () => (
+      <Report
+        title="Customer sales"
+        note="Cancelled orders are left out."
+        file="customer-sales-report"
+        rows={customerSales(state)}
+        rowKey={(s) => s.name}
+        empty="No orders yet."
+        cols={[
+          { label: 'Customer', value: (s) => s.name, show: (s) => <strong>{s.name}</strong> },
+          { label: 'Orders', num: true, value: (s) => s.orders, sum: formatNum },
+          { label: 'Sales value', num: true, value: (s) => s.sales, show: (s) => formatINR(s.sales), sum: formatINR },
+          { label: 'Cost so far', num: true, value: (s) => s.cost, show: (s) => formatINR(s.cost), sum: formatINR },
+          { label: 'Dispatched revenue', num: true, value: (s) => s.revenue, show: (s) => formatINR(s.revenue), sum: formatINR },
+          { label: 'Cost of dispatched goods', num: true, value: (s) => s.dispatchedCost, show: (s) => formatINR(s.dispatchedCost), sum: formatINR },
+          { label: 'Profit on dispatched goods', num: true, value: (s) => s.profit, show: (s) => profit(s.profit, formatSignedINR(s.profit)), sum: formatSignedINR },
+          { label: 'Expected profit on open orders', num: true, value: (s) => s.expected, show: (s) => formatSignedINR(s.expected), sum: formatSignedINR },
+        ]}
+      />
+    ),
 
-          {report === 'consumption' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Order</th>
-                  <th className="py-3 px-4">Material</th>
-                  <th className="py-3 px-4 text-right">Planned</th>
-                  <th className="py-3 px-4 text-right">Issued</th>
-                  <th className="py-3 px-4 text-right">Returned</th>
-                  <th className="py-3 px-4 text-right">Used</th>
-                  <th className="py-3 px-4 text-right">Wasted</th>
-                  <th className="py-3 px-4 text-right">On shop floor</th>
-                  <th className="py-3 px-4 text-right">Actual cost</th>
-                  <th className="py-3 px-4 text-right">Against plan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                {consumptionRows.map(({ order, m }) => (
-                  <tr key={`${order.orderId}-${m.itemCode}`} className="hover:bg-slate-50 cursor-pointer" onClick={() => openOrderDetails(order.orderId, 'consumption')}>
-                    <td className="py-2.5 px-4 font-bold text-blue-800">{order.orderId}</td>
-                    <td className="py-2.5 px-4 font-sans"><strong>{m.itemCode}</strong> · {m.itemName}</td>
-                    <td className="py-2.5 px-4 text-right">{formatQty(m.plannedIssueQty, m.uom)} {m.uom}</td>
-                    <td className="py-2.5 px-4 text-right">{formatQty(m.issuedQty, m.uom)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatQty(m.returnedQty, m.uom)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatQty(m.usedQty, m.uom)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatQty(m.wastageQty, m.uom)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatQty(m.onFloorQty, m.uom)}</td>
-                    <td className="py-2.5 px-4 text-right font-bold">{formatINR(m.netIssuedValue)}</td>
-                    <td className={`py-2.5 px-4 text-right ${m.costVariance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{formatSignedINR(m.costVariance)}</td>
-                  </tr>
-                ))}
-                {consumptionRows.length === 0 && (
-                  <tr><td colSpan={10} className="py-6 px-4 text-center font-sans text-slate-500">No material has been issued to an order yet.</td></tr>
-                )}
-              </tbody>
-            </table>
-          )}
+    'inv-val': () => (
+      <Report<ItemMaster>
+        title="Inventory valuation"
+        note="Physical stock at its average cost."
+        file="inventory-valuation-report"
+        rows={state.items}
+        rowKey={(i) => i.code}
+        empty="No items yet."
+        cols={[
+          { label: 'Item code', head: 'Item', value: (i) => i.code, show: (i) => two(<strong>{i.name}</strong>, i.code) },
+          { label: 'Name', csvOnly: true, value: (i) => i.name },
+          { label: 'Category', value: (i) => i.category || i.type },
+          { label: 'Unit', csvOnly: true, value: (i) => i.uom },
+          { label: 'In store', num: true, value: (i) => i.stockFree, show: (i) => `${formatQty(i.stockFree, i.uom)} ${i.uom}` },
+          { label: 'Reserved', num: true, value: (i) => i.reservedStock || 0, show: (i) => formatQty(i.reservedStock || 0, i.uom) },
+          { label: 'Average cost', num: true, value: (i) => i.avgCost || i.unitRate, show: (i) => formatRate(i.avgCost || i.unitRate) },
+          { label: 'Stock value', num: true, value: (i) => Math.round(i.stockFree * (i.avgCost || i.unitRate)), show: (i) => <strong>{formatINR(i.stockFree * (i.avgCost || i.unitRate))}</strong>, sum: formatINR },
+        ]}
+      />
+    ),
 
-          {report === 'purchase' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">PO ID</th>
-                  <th className="py-3 px-4">Supplier</th>
-                  <th className="py-3 px-4">Order Ref</th>
-                  <th className="py-3 px-4 text-right">Subtotal</th>
-                  <th className="py-3 px-4 text-right">Freight + Tax</th>
-                  <th className="py-3 px-4 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {purchaseRows.map((p) => (
-                  <tr key={p.poId}>
-                    <td className="py-2.5 px-4 font-bold">{p.poId}</td>
-                    <td className="py-2.5 px-4 font-sans">{p.supplierName}</td>
-                    <td className="py-2.5 px-4">{p.orderId || 'Stock'}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(p.subtotal)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(p.freightCost + p.taxAmount)}</td>
-                    <td className="py-2.5 px-4 text-right font-bold">{formatINR(p.totalAmount)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    'stock-mov': () => (
+      <Report<InventoryTransaction>
+        title="Stock movements"
+        note="Every change of the stock, the newest first."
+        file="stock-movement-report"
+        rows={newestTransactions(state)}
+        rowKey={(t) => t.id}
+        empty="No stock movement yet."
+        cols={[
+          { label: 'Entry', value: (t) => t.id, show: (t) => idCell(t.id, t.txnDate) },
+          { label: 'Date', csvOnly: true, value: (t) => t.txnDate },
+          { label: 'Type', value: (t) => t.type },
+          { label: 'Item', value: (t) => t.itemCode, show: (t) => itemCell(t.itemCode) },
+          { label: 'Item name', csvOnly: true, value: (t) => itemName(t.itemCode) },
+          {
+            label: 'Change', num: true, value: (t) => t.qtyChange,
+            show: (t) => <strong className={t.qtyChange > 0 ? 'text-emerald-700' : t.qtyChange < 0 ? 'text-rose-700' : ''}>{signed(t.qtyChange, formatQty(t.qtyChange, t.uom))} {t.uom}</strong>,
+          },
+          { label: 'Reserve change', num: true, value: (t) => t.reserveChange || 0, show: (t) => (t.reserveChange ? signed(t.reserveChange, formatQty(t.reserveChange, t.uom)) : '-') },
+          { label: 'Stock before', num: true, value: (t) => t.beforeQty, show: (t) => formatQty(t.beforeQty, t.uom) },
+          { label: 'Stock after', num: true, value: (t) => t.afterQty, show: (t) => formatQty(t.afterQty, t.uom) },
+          { label: 'Value', num: true, value: (t) => t.totalValue, show: (t) => formatINR(t.totalValue) },
+          { label: 'Reference', value: (t) => t.referenceId },
+          { label: 'By', value: (t) => t.performedBy },
+        ]}
+      />
+    ),
 
-          {report === 'labour' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Employee</th>
-                  <th className="py-3 px-4">WO / Op</th>
-                  <th className="py-3 px-4 text-right">Hours</th>
-                  <th className="py-3 px-4 text-right">Labour Cost</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {labourRows.map((l) => (
-                  <tr key={l.id}>
-                    <td className="py-2.5 px-4">{formatDateDDMMMYYYY(l.date)}</td>
-                    <td className="py-2.5 px-4 font-sans font-semibold">{l.employeeName}</td>
-                    <td className="py-2.5 px-4">{l.woNumber} ({l.operationCode})</td>
-                    <td className="py-2.5 px-4 text-right">{l.regularHours}h + {l.overtimeHours}h OT</td>
-                    <td className="py-2.5 px-4 text-right font-bold">{formatINR(l.totalCost)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    consumption: () => (
+      <Report<{ order: CustomerOrder; m: MaterialPosition }>
+        title="Material consumption"
+        note="Planned and actual material of the customer orders."
+        file="material-consumption-report"
+        rows={state.customerOrders.flatMap((order) => getMaterialPositions(state, order).map((m) => ({ order, m }))).filter(({ m }) => m.issuedQty > 0)}
+        rowKey={({ order, m }) => `${order.orderId}-${m.itemCode}`}
+        empty="No material was issued for an order yet."
+        onRowClick={({ order }) => openOrderDetails(order.orderId, 'consumption')}
+        cols={[
+          { label: 'Order', value: ({ order }) => order.orderId, show: ({ order }) => two(<strong className="whitespace-nowrap text-blue-800">{order.orderId}</strong>, order.customerName) },
+          { label: 'Customer', csvOnly: true, value: ({ order }) => order.customerName },
+          { label: 'Item code', head: 'Material', value: ({ m }) => m.itemCode, show: ({ m }) => two(<strong>{m.itemName}</strong>, m.itemCode) },
+          { label: 'Name', csvOnly: true, value: ({ m }) => m.itemName },
+          { label: 'Unit', csvOnly: true, value: ({ m }) => m.uom },
+          { label: 'Planned', num: true, value: ({ m }) => m.plannedIssueQty, show: ({ m }) => `${formatQty(m.plannedIssueQty, m.uom)} ${m.uom}` },
+          { label: 'Issued', num: true, value: ({ m }) => m.issuedQty, show: ({ m }) => formatQty(m.issuedQty, m.uom) },
+          { label: 'Returned', num: true, value: ({ m }) => m.returnedQty, show: ({ m }) => formatQty(m.returnedQty, m.uom) },
+          { label: 'Used', num: true, value: ({ m }) => m.usedQty, show: ({ m }) => formatQty(m.usedQty, m.uom) },
+          { label: 'Wasted', num: true, value: ({ m }) => m.wastageQty, show: ({ m }) => formatQty(m.wastageQty, m.uom) },
+          { label: 'Recoverable scrap', csvOnly: true, value: ({ m }) => m.recoverableQty },
+          { label: 'Still in production', num: true, value: ({ m }) => m.onFloorQty, show: ({ m }) => formatQty(m.onFloorQty, m.uom) },
+          { label: 'Planned cost', csvOnly: true, value: ({ m }) => round2(m.netIssuedValue - m.costVariance) },
+          { label: 'Actual cost', num: true, value: ({ m }) => m.netIssuedValue, show: ({ m }) => <strong>{formatINR(m.netIssuedValue)}</strong>, sum: formatINR },
+          { label: 'Against the plan', num: true, value: ({ m }) => m.costVariance, show: ({ m }) => <span className={m.costVariance > 0 ? 'text-rose-700' : 'text-emerald-700'}>{formatSignedINR(m.costVariance)}</span>, sum: formatSignedINR },
+        ]}
+      />
+    ),
 
-          {report === 'machine' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Machine</th>
-                  <th className="py-3 px-4 text-right">Actual Hrs</th>
-                  <th className="py-3 px-4 text-right">Energy kWh</th>
-                  <th className="py-3 px-4 text-right">Operating Cost</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {machineRows.map((m) => (
-                  <tr key={m.id}>
-                    <td className="py-2.5 px-4">{formatDateDDMMMYYYY(m.date)}</td>
-                    <td className="py-2.5 px-4 font-sans font-semibold">{m.machineId} · {m.machineName}</td>
-                    <td className="py-2.5 px-4 text-right">{m.actualHours}h</td>
-                    <td className="py-2.5 px-4 text-right">{m.energyKwh} kWh</td>
-                    <td className="py-2.5 px-4 text-right font-bold">{formatINR(m.operatingCost + m.maintenanceCost)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    purchase: () => (
+      <Report<PurchaseOrder>
+        title="Purchases"
+        note="All purchase orders with their costs."
+        file="purchase-report"
+        rows={state.purchaseOrders}
+        rowKey={(p) => p.poId}
+        empty="No purchase order yet."
+        cols={[
+          { label: 'Purchase order', value: (p) => p.poId, show: (p) => idCell(p.poId, p.orderDate) },
+          { label: 'Supplier', value: (p) => p.supplierName },
+          { label: 'For', value: (p) => p.orderId || 'General stock' },
+          { label: 'Date', csvOnly: true, value: (p) => p.orderDate },
+          { label: 'Goods', num: true, value: (p) => p.subtotal, show: (p) => formatINR(p.subtotal) },
+          { label: 'Tax', num: true, value: (p) => p.taxAmount, show: (p) => formatINR(p.taxAmount) },
+          { label: 'Transport', num: true, value: (p) => p.freightCost, show: (p) => formatINR(p.freightCost) },
+          { label: 'Total', num: true, value: (p) => p.totalAmount, show: (p) => <strong>{formatINR(p.totalAmount)}</strong> },
+          { label: 'Status', value: (p) => p.status },
+          { label: 'Payment', value: (p) => p.paymentStatus },
+        ]}
+      />
+    ),
 
-          {report === 'wastage' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">ID & Date</th>
-                  <th className="py-3 px-4">WO / Item</th>
-                  <th className="py-3 px-4">Stage / Type</th>
-                  <th className="py-3 px-4 text-right">Wastage Qty</th>
-                  <th className="py-3 px-4 text-right">Cost</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {wastageRows.map((w) => (
-                  <tr key={w.id}>
-                    <td className="py-2.5 px-4">{w.id} · {formatDateDDMMMYYYY(w.loggedAt)}</td>
-                    <td className="py-2.5 px-4">{w.woNumber} · {w.itemCode}</td>
-                    <td className="py-2.5 px-4 font-sans">{w.stageName} · {w.scrapType}</td>
-                    <td className="py-2.5 px-4 text-right text-rose-700 font-bold">{w.wastageQty} {w.uom}</td>
-                    <td className="py-2.5 px-4 text-right font-bold">{formatINR(w.wastageQty * w.ratePerUnit)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    wastage: () => (
+      <Report<WastageLog>
+        title="Wastage and rejections"
+        note="Material that was lost in production."
+        file="wastage-rejections-report"
+        rows={state.wastageLogs}
+        rowKey={(w) => w.id}
+        empty="No wastage was entered yet."
+        cols={[
+          { label: 'Entry', value: (w) => w.id, show: (w) => idCell(w.id, w.loggedAt) },
+          { label: 'Date', csvOnly: true, value: (w) => w.loggedAt },
+          { label: 'Work order', value: (w) => w.woNumber },
+          { label: 'Item', value: (w) => w.itemCode, show: (w) => itemCell(w.itemCode) },
+          { label: 'Item name', csvOnly: true, value: (w) => itemName(w.itemCode) },
+          { label: 'Step', value: (w) => w.stageName },
+          { label: 'Reason', value: (w) => w.category || '-' },
+          { label: 'Kind of scrap', value: (w) => w.scrapType },
+          { label: 'Wasted', num: true, value: (w) => w.wastageQty, show: (w) => <strong className="text-rose-700">{formatQty(w.wastageQty, w.uom)} {w.uom}</strong> },
+          { label: 'Unit', csvOnly: true, value: (w) => w.uom },
+          { label: 'Price per unit', csvOnly: true, value: (w) => w.ratePerUnit },
+          { label: 'Cost', num: true, value: (w) => round2(w.wastageQty * w.ratePerUnit), show: (w) => formatINR(w.wastageQty * w.ratePerUnit), sum: formatINR },
+        ]}
+      />
+    ),
 
-          {report === 'packaging' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Batch & Date</th>
-                  <th className="py-3 px-4">Order</th>
-                  <th className="py-3 px-4 text-right">Packed Qty</th>
-                  <th className="py-3 px-4 text-right">Material</th>
-                  <th className="py-3 px-4 text-right">Labour</th>
-                  <th className="py-3 px-4 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {packagingRows.map((p) => (
-                  <tr key={p.id}>
-                    <td className="py-2.5 px-4">{p.id} · {formatDateDDMMMYYYY(p.date)}</td>
-                    <td className="py-2.5 px-4">{p.orderId}</td>
-                    <td className="py-2.5 px-4 text-right">{p.packedQty}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(p.packagingMaterialCost)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(p.packagingLabourCost)}</td>
-                    <td className="py-2.5 px-4 text-right font-bold">{formatINR(p.totalPackagingCost)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    labour: () => (
+      <Report<LabourEntry>
+        title="Labour cost"
+        note="All working hours that were entered."
+        file="employee-labour-report"
+        rows={state.labourEntries}
+        rowKey={(l) => l.id}
+        empty="No working hours were entered yet."
+        cols={[
+          { label: 'Entry', csvOnly: true, value: (l) => l.id },
+          { label: 'Date', value: (l) => l.date, show: (l) => formatDateDDMMMYYYY(l.date) },
+          { label: 'Employee', value: (l) => l.employeeName, show: (l) => <strong>{l.employeeName}</strong> },
+          { label: 'Work order', value: (l) => l.woNumber, show: (l) => two(l.woNumber, l.orderId) },
+          { label: 'Operation', value: (l) => l.operationCode },
+          { label: 'Regular hours', num: true, value: (l) => l.regularHours, sum: formatNum },
+          { label: 'Overtime hours', num: true, value: (l) => l.overtimeHours, sum: formatNum },
+          { label: 'Rate per hour', num: true, value: (l) => l.hourlyRate, show: (l) => formatRate(l.hourlyRate) },
+          { label: 'Cost', num: true, value: (l) => l.totalCost, show: (l) => <strong>{formatINR(l.totalCost)}</strong>, sum: formatINR },
+        ]}
+      />
+    ),
 
-          {report === 'delivery' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Dispatch</th>
-                  <th className="py-3 px-4">Order & Transporter</th>
-                  <th className="py-3 px-4 text-right">Qty</th>
-                  <th className="py-3 px-4 text-right">Shipping + Exp</th>
-                  <th className="py-3 px-4">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {deliveryRows.map((d) => (
-                  <tr key={d.dispatchId}>
-                    <td className="py-2.5 px-4 font-bold">{d.dispatchId}</td>
-                    <td className="py-2.5 px-4 font-sans">{d.orderId} · {d.transportCompany}</td>
-                    <td className="py-2.5 px-4 text-right">{d.deliveredQty}/{d.quantity}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(d.shippingCost + d.deliveryExpense)}</td>
-                    <td className="py-2.5 px-4 font-sans font-semibold">{d.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    machine: () => (
+      <Report<MachineUsageLog>
+        title="Machine use"
+        note="Running hours, downtime and cost of the machines."
+        file="machine-utilization-report"
+        rows={state.machineUsageLogs}
+        rowKey={(m) => m.id}
+        empty="No machine hours were entered yet."
+        cols={[
+          { label: 'Entry', csvOnly: true, value: (m) => m.id },
+          { label: 'Date', value: (m) => m.date, show: (m) => formatDateDDMMMYYYY(m.date) },
+          { label: 'Machine ID', csvOnly: true, value: (m) => m.machineId },
+          { label: 'Machine', value: (m) => m.machineName, show: (m) => two(<strong>{m.machineName}</strong>, m.machineId) },
+          { label: 'Order', csvOnly: true, value: (m) => m.orderId || '' },
+          { label: 'Work order', value: (m) => m.woNumber, show: (m) => two(m.woNumber, m.orderId) },
+          { label: 'Running hours', num: true, value: (m) => m.actualHours, sum: formatNum },
+          { label: 'Downtime hours', num: true, value: (m) => m.downtimeHours, sum: formatNum },
+          { label: 'Energy (kWh)', num: true, value: (m) => m.energyKwh, show: (m) => formatNum(m.energyKwh), sum: formatNum },
+          { label: 'Running cost', num: true, value: (m) => m.operatingCost, show: (m) => formatINR(m.operatingCost), sum: formatINR },
+          { label: 'Maintenance', num: true, value: (m) => m.maintenanceCost, show: (m) => formatINR(m.maintenanceCost), sum: formatINR },
+          { label: 'Total', num: true, value: (m) => round2(m.operatingCost + m.maintenanceCost), show: (m) => <strong>{formatINR(m.operatingCost + m.maintenanceCost)}</strong>, sum: formatINR },
+        ]}
+      />
+    ),
 
-          {report === 'customer-sales' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Customer</th>
-                  <th className="py-3 px-4 text-right">Orders</th>
-                  <th className="py-3 px-4 text-right">Total Sales Value</th>
-                  <th className="py-3 px-4 text-right">Total Cost</th>
-                  <th className="py-3 px-4 text-right">Dispatched Revenue</th>
-                  <th className="py-3 px-4 text-right">Cost of Dispatched</th>
-                  <th className="py-3 px-4 text-right">Net Profit</th>
-                  <th className="py-3 px-4 text-right">Expected on Open Orders</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {customerSalesRows.map(([name, s]) => (
-                  <tr key={name}>
-                    <td className="py-2.5 px-4 font-sans font-semibold">{name}</td>
-                    <td className="py-2.5 px-4 text-right">{s.orders}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(s.sales)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(s.cost)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(s.revenue)}</td>
-                    <td className="py-2.5 px-4 text-right">{formatINR(s.dispatchedCost)}</td>
-                    <td className={`py-2.5 px-4 text-right font-bold ${s.profit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{formatSignedINR(s.profit)}</td>
-                    <td className="py-2.5 px-4 text-right text-slate-600">{formatSignedINR(s.expected)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    packaging: () => (
+      <Report<PackagingRecord>
+        title="Packaging cost"
+        note="Packing material and labour per packing entry."
+        file="packaging-cost-report"
+        rows={state.packagingRecords}
+        rowKey={(p) => p.id}
+        empty="Nothing was packed yet."
+        onRowClick={(p) => openOrderDetails(p.orderId, 'packaging')}
+        cols={[
+          { label: 'Entry', value: (p) => p.id, show: (p) => idCell(p.id, p.date) },
+          { label: 'Date', csvOnly: true, value: (p) => p.date },
+          { label: 'Order', value: (p) => p.orderId },
+          { label: 'Batch', value: (p) => p.batchNo },
+          { label: 'Item', value: (p) => p.itemCode, show: (p) => itemCell(p.itemCode) },
+          { label: 'Packed', num: true, value: (p) => p.packedQty, show: (p) => formatNum(p.packedQty) },
+          { label: 'Material', num: true, value: (p) => p.packagingMaterialCost, show: (p) => formatINR(p.packagingMaterialCost), sum: formatINR },
+          { label: 'Labour', num: true, value: (p) => p.packagingLabourCost, show: (p) => formatINR(p.packagingLabourCost), sum: formatINR },
+          { label: 'Total', num: true, value: (p) => p.totalPackagingCost, show: (p) => <strong>{formatINR(p.totalPackagingCost)}</strong>, sum: formatINR },
+          { label: 'Packed by', value: (p) => p.responsibleEmployee },
+        ]}
+      />
+    ),
 
-          {report === 'audit' && (
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Timestamp</th>
-                  <th className="py-3 px-4">User / Role</th>
-                  <th className="py-3 px-4">Action</th>
-                  <th className="py-3 px-4">Entity</th>
-                  <th className="py-3 px-4">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {auditRows.map((a) => (
-                  <tr key={a.id}>
-                    <td className="py-2.5 px-4 font-mono whitespace-nowrap">{a.timestamp}</td>
-                    <td className="py-2.5 px-4 whitespace-nowrap"><strong>{a.user}</strong> · {a.role}</td>
-                    <td className="py-2.5 px-4 font-mono font-semibold">{a.action}</td>
-                    <td className="py-2.5 px-4 font-mono">{a.entityType} {a.entityId}</td>
-                    <td className="py-2.5 px-4 text-slate-700">{a.details}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </section>
+    delivery: () => (
+      <Report<DispatchRecord>
+        title="Delivery expenses"
+        note="Shipping and delivery cost per dispatch."
+        file="delivery-expenses-report"
+        rows={state.dispatchRecords}
+        rowKey={(d) => d.dispatchId}
+        empty="Nothing was dispatched yet."
+        onRowClick={(d) => openOrderDetails(d.orderId, 'dispatch')}
+        cols={[
+          { label: 'Dispatch', value: (d) => d.dispatchId, show: (d) => idCell(d.dispatchId, d.dispatchDate) },
+          { label: 'Date', csvOnly: true, value: (d) => d.dispatchDate },
+          { label: 'Order', value: (d) => d.orderId },
+          { label: 'Transporter', value: (d) => d.transportCompany, show: (d) => two(d.transportCompany, d.vehicleNumber) },
+          { label: 'Vehicle', csvOnly: true, value: (d) => d.vehicleNumber },
+          { label: 'Quantity', num: true, value: (d) => d.quantity, show: (d) => formatNum(d.quantity) },
+          { label: 'Delivered', num: true, value: (d) => d.deliveredQty, show: (d) => formatNum(d.deliveredQty) },
+          { label: 'Shipping', num: true, value: (d) => d.shippingCost, show: (d) => formatINR(d.shippingCost), sum: formatINR },
+          { label: 'Other delivery cost', num: true, value: (d) => d.deliveryExpense, show: (d) => formatINR(d.deliveryExpense), sum: formatINR },
+          { label: 'Total', num: true, value: (d) => round2(d.shippingCost + d.deliveryExpense), show: (d) => <strong>{formatINR(d.shippingCost + d.deliveryExpense)}</strong>, sum: formatINR },
+          { label: 'Status', value: (d) => d.status },
+        ]}
+      />
+    ),
+
+    audit: () => (
+      <Report<AuditLogEntry>
+        title="Audit log"
+        note="Who changed what, and when. These lines cannot be changed."
+        file="audit-log-report"
+        rows={newestFirst(state.auditLogs)}
+        rowKey={(a) => a.id}
+        empty="No activity yet."
+        cols={[
+          { label: 'Entry', csvOnly: true, value: (a) => a.id },
+          { label: 'When', value: (a) => a.timestamp, show: (a) => <span className="whitespace-nowrap">{formatDateTime(a.timestamp)}</span> },
+          { label: 'Who', value: (a) => a.user, show: (a) => two(<strong>{a.user}</strong>, a.role) },
+          { label: 'Role', csvOnly: true, value: (a) => a.role },
+          { label: 'Action', value: (a) => plainWords(a.action) },
+          { label: 'Record', value: (a) => plainWords(a.entityType), show: (a) => two(plainWords(a.entityType), a.entityId) },
+          { label: 'Number', csvOnly: true, value: (a) => a.entityId },
+          { label: 'Details', value: (a) => a.details },
+        ]}
+      />
+    ),
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageTitle title="Reports & Audit" note="Look at the figures here, or save them as a file for Excel." />
+      <GroupedTabs label="Reports" groups={GROUPS} value={report} onChange={(id) => show({ tab: 'reports', section: id })} />
+      <React.Fragment key={report}>{content[report]()}</React.Fragment>
     </div>
   );
 }

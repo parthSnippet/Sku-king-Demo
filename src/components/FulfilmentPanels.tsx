@@ -1,9 +1,10 @@
 import { useState } from 'react';
+import { Check, X } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { formatDateDDMMMYYYY, formatINR, formatRate } from '../data/initialErpData';
+import { formatDateDDMMMYYYY, formatINR, formatNum, formatRate } from '../data/initialErpData';
 import { CustomerOrder, QcTemplateParam, QualityInspection } from '../types/erp';
 import { getOrderProgress, getOrderWorkOrders, orderLines, round2 } from '../utils/orderProgress';
-import { ActionForm, Badge, Btn, Card, DataTable, inputClass, ReasonButton } from './ui';
+import { ActionForm, Badge, Btn, Card, DataTable, inputClass, ReasonButton, RecordId } from './ui';
 
 const itemName = (order: CustomerOrder, code: string) => orderLines(order).find((l) => l.productCode === code)?.productName || code;
 const isOpen = (order: CustomerOrder) => !['Closed', 'Cancelled'].includes(order.status);
@@ -34,9 +35,9 @@ export function QualityPanel({ order }: { order: CustomerOrder }) {
     <>
       <Card title="Record inspection" note="Only approved units enter finished goods. Failed or held batches stay out until a manager releases them.">
         {waiting.length === 0 ? (
-          <p className="text-xs text-slate-600">No finished units are waiting for inspection.</p>
+          <p className="text-sm text-slate-700">No finished units are waiting for inspection.</p>
         ) : !can('manage_qc') ? (
-          <p className="text-xs text-slate-600">{waiting.map((w) => `${w.qty} ${w.p.uom} of ${w.p.productName}`).join(', ')} waiting for the quality inspector.</p>
+          <p className="text-sm text-slate-700">{waiting.map((w) => `${w.qty} ${w.p.uom} of ${w.p.productName}`).join(', ')} waiting for the quality inspector.</p>
         ) : (
           <ActionForm
             submitLabel="Save inspection"
@@ -85,62 +86,68 @@ export function QualityPanel({ order }: { order: CustomerOrder }) {
           >
             {(v) => {
               const tpl = state.qcTemplates.find((t) => t.id === v.template);
-              if (!tpl) return <p className="text-xs text-amber-700">No check list for this product. Add one in Products & Setup.</p>;
+              if (!tpl) return <p className="text-sm text-amber-900">No check list for this product. Add one in Products & Setup.</p>;
               return (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-left text-slate-600 border-b border-slate-200">
-                        <th className="py-1.5 pr-3">Parameter</th><th className="pr-3">Required</th><th className="pr-3">Actual</th><th>Result</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {tpl.params.map((p) => {
-                        const key = `${tpl.id}|${p.parameter}`;
-                        const c = checks[key] || { actual: '', passed: false };
-                        const auto = limitResult(p, c.actual);
-                        const passed = auto ?? c.passed;
-                        const range = [p.min !== undefined && `min ${p.min}`, p.max !== undefined && `max ${p.max}`].filter(Boolean).join(', ');
-                        const checked = c.actual.trim() !== '' || passed;
-                        return (
-                          <tr key={key} className="border-b border-slate-100">
-                            <td className="py-1.5 pr-3 font-semibold">{p.parameter}</td>
-                            <td className="pr-3">{p.specification || [range, p.unit].filter(Boolean).join(' ')}</td>
-                            <td className="pr-3 py-1">
-                              <input aria-label={`Actual ${p.parameter}`} className={inputClass} required value={c.actual} onChange={(e) => setChecks((x) => ({ ...x, [key]: { ...c, actual: e.target.value } }))} />
-                            </td>
-                            <td>
-                              <label className={`inline-flex items-center gap-1.5 font-semibold ${!checked ? 'text-slate-500' : passed ? 'text-emerald-700' : 'text-rose-700'}`}>
-                                <input type="checkbox" checked={passed} disabled={auto !== null} onChange={(e) => setChecks((x) => ({ ...x, [key]: { ...c, passed: e.target.checked } }))} />
-                                {!checked ? 'Not checked' : passed ? 'Pass' : 'Fail'}
-                              </label>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  rows={tpl.params.map((p) => {
+                    const key = `${tpl.id}|${p.parameter}`;
+                    const c = checks[key] || { actual: '', passed: false };
+                    const auto = limitResult(p, c.actual);
+                    const passed = auto ?? c.passed;
+                    return { p, key, c, auto, passed, checked: c.actual.trim() !== '' || passed };
+                  })}
+                  rowKey={(r) => r.key}
+                  empty="This check list has no points."
+                  columns={[
+                    { label: 'Point to check', render: ({ p }) => <strong>{p.parameter}</strong> },
+                    { label: 'Required', render: ({ p }) => p.specification || [[p.min !== undefined && `min ${p.min}`, p.max !== undefined && `max ${p.max}`].filter(Boolean).join(', '), p.unit].filter(Boolean).join(' ') },
+                    {
+                      label: 'Actual',
+                      render: ({ p, key, c }) => <input aria-label={`Actual ${p.parameter}`} className={inputClass} required value={c.actual} onChange={(e) => setChecks((x) => ({ ...x, [key]: { ...c, actual: e.target.value } }))} />,
+                    },
+                    {
+                      label: 'Result',
+                      render: ({ key, c, auto, passed, checked }) => (
+                        <label className={`inline-flex min-h-9 items-center gap-2 font-semibold ${!checked ? 'text-slate-600' : passed ? 'text-emerald-700' : 'text-rose-700'}`}>
+                          <input type="checkbox" checked={passed} disabled={auto !== null} onChange={(e) => setChecks((x) => ({ ...x, [key]: { ...c, passed: e.target.checked } }))} />
+                          {!checked ? 'Not checked' : passed ? 'Pass' : 'Fail'}
+                        </label>
+                      ),
+                    },
+                  ]}
+                />
               );
             }}
           </ActionForm>
         )}
       </Card>
-      <Card title="Inspections">
+      <Card title="Inspections" step="held">
         <DataTable
           rows={rows}
           rowKey={(q) => q.id}
           empty="No inspection recorded yet."
           columns={[
-            { label: 'Inspection', render: (q) => <><strong className="font-mono">{q.id}</strong><br /><span className="text-slate-500">{formatDateDDMMMYYYY(q.date)}{q.source === 'Rework' ? ', after rework' : ''}</span></> },
-            { label: 'Product and batch', render: (q) => <>{itemName(order, q.itemCode)}<br /><span className="font-mono text-slate-500">{q.batchNo || '-'}</span></> },
-            { label: 'Decision', render: (q) => <><Badge>{q.reversed ? 'Reversed' : q.status}</Badge>{q.releasedBy && <span className="block text-slate-500 mt-0.5">{q.releasedBy}: {q.releaseRemarks}</span>}</> },
-            { label: 'Inspected', num: true, render: (q) => q.inspectedQty },
-            { label: 'Accepted', num: true, render: (q) => q.acceptedQty },
-            { label: 'Rejected', num: true, render: (q) => q.rejectedQty },
-            { label: 'Rework', num: true, render: (q) => q.reworkQty },
-            { label: 'Checks', render: (q) => q.checklist.map((c) => <span key={c.parameter} className={`block ${c.passed ? '' : 'text-rose-700 font-semibold'}`}>{c.parameter}: {c.actual || '-'} {c.passed ? '(pass)' : '(fail)'}</span>) },
-            { label: 'Inspector', render: (q) => <>{q.inspector}<br /><span className="text-slate-500">{[q.defectCategory, q.remarks].filter(Boolean).join('. ')}</span></> },
+            { label: 'Inspection', render: (q) => <RecordId id={q.id} date={formatDateDDMMMYYYY(q.date)}>{q.inspector}{q.source === 'Rework' && ', after rework'}</RecordId> },
+            { label: 'Product and batch', render: (q) => <>{itemName(order, q.itemCode)}{q.batchNo && <span className="block text-slate-600">{q.batchNo}</span>}</> },
+            { label: 'Decision', render: (q) => <><Badge>{q.reversed ? 'Reversed' : q.status}</Badge>{q.releasedBy && <span className="block text-slate-600 mt-0.5">{q.releasedBy}: {q.releaseRemarks}</span>}</> },
+            { label: 'Inspected', num: true, render: (q) => formatNum(q.inspectedQty) },
+            { label: 'Accepted', num: true, render: (q) => formatNum(q.acceptedQty) },
+            { label: 'Rejected', num: true, render: (q) => formatNum(q.rejectedQty) },
+            { label: 'Rework', num: true, render: (q) => formatNum(q.reworkQty) },
+            {
+              label: 'Checks and remarks',
+              render: (q) => (
+                <span className="block sm:min-w-48">
+                  {q.checklist.map((c) => (
+                    <span key={c.parameter} className={`flex items-start gap-1 max-sm:justify-end ${c.passed ? '' : 'text-rose-700 font-semibold'}`}>
+                      {c.passed ? <Check aria-label="Passed" className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-700" /> : <X aria-label="Failed" className="w-3.5 h-3.5 mt-0.5 shrink-0" />}
+                      <span>{c.parameter}: {c.actual || '-'}</span>
+                    </span>
+                  ))}
+                  <span className="block text-slate-600">{[q.defectCategory, q.remarks].filter(Boolean).join('. ')}</span>
+                </span>
+              ),
+            },
             {
               label: '',
               render: (q) =>
@@ -175,14 +182,14 @@ export function FinishedGoodsPanel({ order }: { order: CustomerOrder }) {
           empty="No products."
           columns={[
             { label: 'Product', render: (p) => <strong>{p.productName}</strong> },
-            { label: 'Ordered', num: true, render: (p) => p.orderedQty },
-            { label: 'Produced', num: true, render: (p) => p.producedQty },
-            { label: 'Accepted into stock', num: true, render: (p) => p.acceptedQty },
-            { label: 'Rejected', num: true, render: (p) => round2(p.rejectedQty + p.processRejectedQty) },
-            { label: 'Rework pending', num: true, render: (p) => p.reworkPendingQty },
-            { label: 'On hold', num: true, render: (p) => p.onHoldQty },
-            { label: 'Dispatched', num: true, render: (p) => p.dispatchedQty },
-            { label: 'Held for this order', num: true, render: (p) => order.fgReserved?.[p.productCode] || 0 },
+            { label: 'Ordered', num: true, render: (p) => formatNum(p.orderedQty) },
+            { label: 'Produced', num: true, render: (p) => formatNum(p.producedQty) },
+            { label: 'Accepted into stock', num: true, render: (p) => formatNum(p.acceptedQty) },
+            { label: 'Rejected', num: true, render: (p) => formatNum(p.rejectedQty + p.processRejectedQty) },
+            { label: 'Rework pending', num: true, render: (p) => formatNum(p.reworkPendingQty) },
+            { label: 'On hold', num: true, render: (p) => formatNum(p.onHoldQty) },
+            { label: 'Dispatched', num: true, render: (p) => formatNum(p.dispatchedQty) },
+            { label: 'Held for this order', num: true, render: (p) => formatNum(order.fgReserved?.[p.productCode] || 0) },
           ]}
         />
       </Card>
@@ -192,11 +199,11 @@ export function FinishedGoodsPanel({ order }: { order: CustomerOrder }) {
           rowKey={(q) => q.id}
           empty="No unit is approved yet."
           columns={[
-            { label: 'Batch', render: (q) => <strong className="font-mono">{q.batchNo || '-'}</strong> },
-            { label: 'Work order', render: (q) => <span className="font-mono">{q.woNumber || '-'}</span> },
-            { label: 'Inspection', render: (q) => <span className="font-mono">{q.id}</span> },
+            { label: 'Batch', render: (q) => <strong>{q.batchNo || 'No batch number'}</strong> },
+            { label: 'Work order', render: (q) => q.woNumber || '-' },
+            { label: 'Inspection', render: (q) => q.id },
             { label: 'Date', render: (q) => formatDateDDMMMYYYY(q.date) },
-            { label: 'Accepted', num: true, render: (q) => q.acceptedQty },
+            { label: 'Accepted', num: true, render: (q) => formatNum(q.acceptedQty) },
             { label: 'Value per unit', num: true, render: (q) => (q.fgUnitCost ? formatRate(q.fgUnitCost) : '-') },
           ]}
         />
@@ -214,7 +221,7 @@ export function PackagingPanel({ order }: { order: CustomerOrder }) {
     <>
       <Card title="Pack approved units">
         {ready.length === 0 ? (
-          <p className="text-xs text-slate-600">No approved unit is waiting to be packed.</p>
+          <p className="text-sm text-slate-700">No approved unit is waiting to be packed.</p>
         ) : (
           <ActionForm
             submitLabel="Save packing"
@@ -249,14 +256,14 @@ export function PackagingPanel({ order }: { order: CustomerOrder }) {
           rowKey={(p) => p.id}
           empty="Nothing is packed yet."
           columns={[
-            { label: 'Entry', render: (p) => <><strong className="font-mono">{p.id}</strong><br /><span className="text-slate-500">{formatDateDDMMMYYYY(p.date)}</span></> },
-            { label: 'Product and batch', render: (p) => <>{itemName(order, p.itemCode)}<br /><span className="font-mono text-slate-500">{p.batchNo}</span></> },
-            { label: 'Packed', num: true, render: (p) => p.packedQty },
+            { label: 'Entry', render: (p) => <RecordId id={p.id} date={formatDateDDMMMYYYY(p.date)} /> },
+            { label: 'Product and batch', render: (p) => <>{itemName(order, p.itemCode)}<br /><span className="text-slate-600">{p.batchNo}</span></> },
+            { label: 'Packed', num: true, render: (p) => formatNum(p.packedQty) },
             { label: 'Material', render: (p) => (p.packagingItemCode ? `${p.packagingQtyUsed} x ${state.items.find((i) => i.code === p.packagingItemCode)?.name || p.packagingItemCode}` : '-') },
             { label: 'Material cost', num: true, render: (p) => formatINR(p.packagingMaterialCost) },
             { label: 'Labour cost', num: true, render: (p) => formatINR(p.packagingLabourCost) },
             { label: 'Total', num: true, render: (p) => formatINR(p.totalPackagingCost) },
-            { label: 'Packed by', render: (p) => <>{p.responsibleEmployee}<br /><span className="text-slate-500">{p.remarks}</span></> },
+            { label: 'Packed by', render: (p) => <>{p.responsibleEmployee}<br /><span className="text-slate-600">{p.remarks}</span></> },
             {
               label: '',
               render: (p) =>
@@ -280,7 +287,7 @@ export function DispatchPanel({ order }: { order: CustomerOrder }) {
     <>
       <Card title="Dispatch packed goods" note={`Deliver to: ${order.customerAddress || 'no address'}. Finished goods stock goes down only when you save the dispatch.`}>
         {ready.length === 0 ? (
-          <p className="text-xs text-slate-600">No packed unit is waiting for dispatch.</p>
+          <p className="text-sm text-slate-700">No packed unit is waiting for dispatch.</p>
         ) : (
           <ActionForm
             submitLabel="Confirm dispatch"
@@ -308,19 +315,19 @@ export function DispatchPanel({ order }: { order: CustomerOrder }) {
           />
         )}
       </Card>
-      <Card title="Dispatches and deliveries">
+      <Card title="Dispatches and deliveries" step="deliver">
         <DataTable
           rows={rows}
           rowKey={(d) => d.dispatchId}
           empty="Nothing is dispatched yet."
           columns={[
-            { label: 'Dispatch', render: (d) => <><strong className="font-mono">{d.dispatchId}</strong><br /><span className="text-slate-500">{formatDateDDMMMYYYY(d.dispatchDate)}</span></> },
+            { label: 'Dispatch', render: (d) => <RecordId id={d.dispatchId} date={formatDateDDMMMYYYY(d.dispatchDate)} /> },
             { label: 'Product', render: (d) => itemName(order, d.itemCode) },
-            { label: 'Transport', render: (d) => <>{d.transportCompany}, {d.vehicleNumber}<br /><span className="text-slate-500">{[d.invoiceNo && `Invoice ${d.invoiceNo}`, d.trackingNo && `Tracking ${d.trackingNo}`].filter(Boolean).join(', ')}</span></> },
+            { label: 'Transport', render: (d) => <>{d.transportCompany}, {d.vehicleNumber}<br /><span className="text-slate-600">{[d.invoiceNo && `Invoice ${d.invoiceNo}`, d.trackingNo && `Tracking ${d.trackingNo}`].filter(Boolean).join(', ')}</span></> },
             { label: 'Cost', num: true, render: (d) => formatINR(d.status === 'Cancelled' ? 0 : d.shippingCost + d.deliveryExpense) },
-            { label: 'Dispatched', num: true, render: (d) => d.quantity },
-            { label: 'Delivered', num: true, render: (d) => d.deliveredQty },
-            { label: 'Pending', num: true, render: (d) => (d.status === 'Cancelled' ? 0 : round2(d.quantity - d.deliveredQty)) },
+            { label: 'Dispatched', num: true, render: (d) => formatNum(d.quantity) },
+            { label: 'Delivered', num: true, render: (d) => formatNum(d.deliveredQty) },
+            { label: 'Pending', num: true, render: (d) => formatNum(d.status === 'Cancelled' ? 0 : d.quantity - d.deliveredQty) },
             { label: 'Status', render: (d) => <Badge>{d.status}</Badge> },
             { label: 'Proof of delivery', render: (d) => (d.deliveries?.length ? d.deliveries.map((e) => <span key={e.id} className="block">{formatDateDDMMMYYYY(e.date)}: {e.qty}, {e.acknowledgement}, {e.podRef}</span>) : d.podRef || '-') },
             {
@@ -337,7 +344,7 @@ export function DispatchPanel({ order }: { order: CustomerOrder }) {
         />
         {current && (
           <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2">
-            <p className="text-xs font-bold">Delivery of {current.dispatchId}</p>
+            <p className="text-sm font-bold">Delivery of {current.dispatchId}</p>
             <ActionForm
               key={current.dispatchId}
               columns="sm:grid-cols-3"

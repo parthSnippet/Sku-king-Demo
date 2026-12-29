@@ -1,591 +1,199 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, X } from 'lucide-react';
+import { FormEvent, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
 import { formatQty } from '../data/initialErpData';
-import {
-  getCellKindStyle,
-  getLotNodeActiveQty,
-  getNextOpSeqForLot,
-  getOpLabelForLot,
-} from '../utils/lotEngine';
+import { JobLot, WorkOrder } from '../types/erp';
+import { getLotNodeActiveQty, getNextOpSeqForLot } from '../utils/lotEngine';
+import { Btn, Field, inputClass, Modal, Notice } from './ui';
 
 export function MoveQuantityModal() {
+  const { state, moveModalTarget, closeMoveModal } = useErp();
+  const wo = moveModalTarget && state.workOrders.find((w) => w.woNumber === moveModalTarget.woNumber);
+  if (!wo) return null;
+  return (
+    <Modal title={`Move units of ${wo.woNumber}`} onClose={closeMoveModal} wide>
+      <MoveForm key={wo.woNumber} wo={wo} lotId={moveModalTarget.lotId} onClose={closeMoveModal} />
+    </Modal>
+  );
+}
+
+const startEntry = (wo: WorkOrder, lot: JobLot, available: number) => {
+  const step = wo.routing.find((r) => r.seqNo === lot.currentOpSeq) || wo.routing[0];
+  return {
+    lotId: lot.lotId,
+    back: false,
+    toOp: getNextOpSeqForLot(lot, wo),
+    moved: String(available),
+    rejected: '0',
+    rework: '0',
+    seconds: String(step?.cycleTimePerPcSec ?? 10),
+    setup: String(step?.setupTimeMin ?? 15),
+    workers: String(step?.manpowerCount || 1),
+    workCentre: step?.workCentre || wo.machineId,
+    reason: '',
+  };
+};
+
+/** Units that finished an operation move to the next one. Rejected and rework units are taken out on the way. */
+function MoveForm({ wo, lotId, onClose }: { wo: WorkOrder; lotId?: string; onClose: () => void }) {
   const { user } = useAuth();
-  const {
-    state,
-    moveModalTarget,
-    closeMoveModal,
-    executeLotMove,
-    can,
-  } = useErp();
+  const { state, executeLotMove, can } = useErp();
+  const lots = state.jobLots
+    .filter((l) => l.woNo === wo.woNumber && l.status !== 'Scrap' && l.status !== 'Delivered')
+    .map((lot) => ({ lot, available: getLotNodeActiveQty(lot, state.jobLots) }))
+    .filter((l) => l.available > 0.0001);
+  const first = lots.find((l) => l.lot.lotId === lotId) || lots[0];
 
-  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const [f, setF] = useState(() => first && startEntry(wo, first.lot, first.available));
+  const [operator, setOperator] = useState(user?.displayName || wo.operator);
+  const [approvedBy, setApprovedBy] = useState(wo.supervisor);
+  const [remarks, setRemarks] = useState('');
+  const chosen = lots.find((l) => l.lot.lotId === f?.lotId);
 
-  const wo = useMemo(
-    () =>
-      moveModalTarget
-        ? state.workOrders.find((w) => w.woNumber === moveModalTarget.woNumber) || null
-        : null,
-    [moveModalTarget, state.workOrders]
-  );
+  if (wo.status === 'On Hold') return <Notice tone="warn">This work order is on hold. Resume it before units are moved.</Notice>;
+  if (!f || !chosen) {
+    return (
+      <>
+        <p className="text-sm text-slate-700">Every unit of this work order is finished, rejected or returned. There is nothing left to move.</p>
+        <Btn onClick={onClose}>Close</Btn>
+      </>
+    );
+  }
 
-  const movableLots = useMemo(() => {
-    if (!wo) return [];
-    return state.jobLots
-      .filter((l) => l.woNo === wo.woNumber && l.status !== 'Scrap' && l.status !== 'Delivered')
-      .map((l) => ({
-        lot: l,
-        activeQty: getLotNodeActiveQty(l, state.jobLots),
-        opLabel: getOpLabelForLot(l, wo, state.operations),
-      }))
-      .filter((entry) => entry.activeQty > 0.0001);
-  }, [wo, state.jobLots, state.operations]);
+  const { lot, available } = chosen;
+  const set = (patch: Partial<typeof f>) => setF({ ...f, ...patch });
+  const place = (seq: number) => (seq === 0 ? 'waiting to start' : seq === 9999 ? 'finished goods' : wo.routing.find((r) => r.seqNo === seq)?.opName || `operation ${seq}`);
+  const itemName = (code: string) => state.items.find((i) => i.code === code)?.name || code;
+  const uom = lot.uom;
+  const step = uom === 'pcs' ? 1 : 'any';
+  const moved = Number(f.moved) || 0;
+  const ok = f.back ? moved : Number((moved - (Number(f.rejected) || 0) - (Number(f.rework) || 0)).toFixed(3));
+  const nextOp = getNextOpSeqForLot(lot, wo);
+  const outOfOrder = !f.back && f.toOp !== nextOp;
 
-  const [selectedLotId, setSelectedLotId] = useState('');
-  const [moveMode, setMoveMode] = useState<'forward' | 'return'>('forward');
-  const [toOp, setToOp] = useState<number>(10);
-  const [qtyMoved, setQtyMoved] = useState<number>(0);
-  const [qtyOk, setQtyOk] = useState<number>(0);
-  const [qtyRejected, setQtyRejected] = useState<number>(0);
-  const [qtyRework, setQtyRework] = useState<number>(0);
-  const [breakdownTouched, setBreakdownTouched] = useState(false);
-  const [actualCycleSec, setActualCycleSec] = useState<number>(10);
-  const [actualSetupMin, setActualSetupMin] = useState<number>(15);
-  const [manpowerActual, setManpowerActual] = useState<number>(1);
-  const [workCentre, setWorkCentre] = useState<string>('');
-  const [operator, setOperator] = useState<string>('');
-  const [approvedBy, setApprovedBy] = useState<string>('');
-  const [remarks, setRemarks] = useState<string>('');
-  const [overrideReason, setOverrideReason] = useState('');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const activeEntry = useMemo(
-    () => movableLots.find((m) => m.lot.lotId === selectedLotId) || movableLots[0] || null,
-    [movableLots, selectedLotId]
-  );
-
-  // Initialize form whenever modal opens or target changes
-  useEffect(() => {
-    if (!moveModalTarget || !wo) return;
-    const preferred =
-      movableLots.find((m) => m.lot.lotId === moveModalTarget.lotId) || movableLots[0];
-    if (preferred) {
-      setSelectedLotId(preferred.lot.lotId);
-      const nextSeq = getNextOpSeqForLot(preferred.lot, wo);
-      setToOp(nextSeq);
-      setMoveMode('forward');
-      const defaultQty = preferred.lot.uom === 'pcs' ? Math.min(preferred.activeQty, preferred.activeQty) : preferred.activeQty;
-      setQtyMoved(defaultQty);
-      setQtyOk(defaultQty);
-      setQtyRejected(0);
-      setQtyRework(0);
-      setBreakdownTouched(false);
-      const currStep = wo.routing.find((r) => r.seqNo === preferred.lot.currentOpSeq) || wo.routing[0];
-      setActualCycleSec(currStep ? currStep.cycleTimePerPcSec : 10);
-      setActualSetupMin(currStep ? currStep.setupTimeMin : 15);
-      setManpowerActual(currStep?.manpowerCount || 1);
-      setWorkCentre(currStep ? currStep.workCentre : wo.machineId);
-    }
-    setOperator(user?.displayName || wo.operator);
-    setApprovedBy(wo.supervisor);
-    setRemarks('');
-    setOverrideReason('');
-    setErrorMsg(null);
-  }, [moveModalTarget, wo, movableLots, user?.displayName]);
-
-  // Update defaults when user switches selected lot
-  const handleSelectLot = (lotId: string) => {
-    setSelectedLotId(lotId);
-    setErrorMsg(null);
-    if (!wo) return;
-    const found = movableLots.find((m) => m.lot.lotId === lotId);
-    if (!found) return;
-    const nextSeq = getNextOpSeqForLot(found.lot, wo);
-    setToOp(nextSeq);
-    setQtyMoved(found.activeQty);
-    setQtyOk(found.activeQty);
-    setQtyRejected(0);
-    setQtyRework(0);
-    setBreakdownTouched(false);
-    const currStep = wo.routing.find((r) => r.seqNo === found.lot.currentOpSeq) || wo.routing[0];
-    if (currStep) {
-      setActualCycleSec(currStep.cycleTimePerPcSec);
-      setActualSetupMin(currStep.setupTimeMin);
-      setManpowerActual(currStep.manpowerCount || 1);
-      setWorkCentre(currStep.workCentre);
-    }
-  };
-
-  // Focus trap and Escape to close
-  useEffect(() => {
-    if (!moveModalTarget) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeMoveModal();
-        return;
-      }
-      if (e.key === 'Tab' && dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [moveModalTarget, closeMoveModal]);
-
-  if (!moveModalTarget || !wo) return null;
-
-  const nextOp = activeEntry ? getNextOpSeqForLot(activeEntry.lot, wo) : toOp;
-  const outOfSequence = moveMode === 'forward' && toOp !== nextOp;
-  const uom = activeEntry?.lot.uom || wo.uom;
-  const qtyStep = uom === 'pcs' ? 1 : 'any';
-  const breakdownSum = Number(((qtyOk || 0) + (qtyRejected || 0) + (qtyRework || 0)).toFixed(4));
-  const gap = Number(((qtyMoved || 0) - breakdownSum).toFixed(4));
-  const isReconciled = moveMode === 'return' || Math.abs(gap) <= 0.001;
-
-  const handleQtyMovedChange = (val: number) => {
-    setQtyMoved(val);
-    setErrorMsg(null);
-    if (!breakdownTouched) {
-      setQtyOk(val);
-      setQtyRejected(0);
-      setQtyRework(0);
-    }
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!activeEntry) {
-      setErrorMsg('No active lot quantity available to move on this work order.');
-      return;
-    }
-
     const res = executeLotMove({
       woNumber: wo.woNumber,
-      lotId: activeEntry.lot.lotId,
-      qtyMoved,
-      toOp: moveMode === 'return' ? 0 : toOp,
-      qtyOk: moveMode === 'return' ? qtyMoved : qtyOk,
-      qtyRejected: moveMode === 'return' ? 0 : qtyRejected,
-      qtyRework: moveMode === 'return' ? 0 : qtyRework,
-      actualCycleSec,
-      actualSetupMin,
-      manpowerActual,
-      workCentre,
+      lotId: lot.lotId,
+      qtyMoved: moved,
+      toOp: f.back ? 0 : f.toOp,
+      qtyOk: ok,
+      qtyRejected: f.back ? 0 : Number(f.rejected) || 0,
+      qtyRework: f.back ? 0 : Number(f.rework) || 0,
+      actualCycleSec: Number(f.seconds) || 0,
+      actualSetupMin: Number(f.setup) || 0,
+      manpowerActual: Number(f.workers) || 1,
+      workCentre: f.workCentre,
       operator,
-      approvedBy,
+      approvedBy: approvedBy.trim() || wo.supervisor,
       remarks,
-      isReturnToStore: moveMode === 'return',
-      overrideReason: outOfSequence ? overrideReason : undefined,
+      isReturnToStore: f.back,
+      overrideReason: outOfOrder ? f.reason : undefined,
     });
-
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Could not record lot movement.');
-      return;
-    }
-    closeMoveModal();
+    if (res.ok) onClose();
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="move-qty-title"
-    >
-      <div
-        ref={dialogRef}
-        className="bg-white rounded-xl border border-slate-200 shadow-sm max-w-2xl w-full max-h-[92vh] overflow-y-auto"
-      >
-        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-200">
-          <div>
-            <h2 id="move-qty-title" className="text-lg font-bold text-slate-900">
-              Move Lot Quantity — {wo.woNumber}
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Every movement writes an immutable transaction log. Moving a partial quantity automatically creates a tracked child lot.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={closeMoveModal}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-            aria-label="Close move quantity dialog"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+    <form onSubmit={submit} className="space-y-4">
+      <Field label="Which units?" required>
+        <select
+          className={inputClass}
+          value={lot.lotId}
+          onChange={(e) => {
+            const next = lots.find((l) => l.lot.lotId === e.target.value);
+            if (next) setF(startEntry(wo, next.lot, next.available));
+          }}
+        >
+          {lots.map((l) => (
+            <option key={l.lot.lotId} value={l.lot.lotId}>
+              {formatQty(l.available, l.lot.uom)} {l.lot.uom} {itemName(l.lot.itemCode)}, {l.lot.status === 'Rework' ? 'rework in ' : l.lot.currentOpSeq ? 'in ' : ''}{place(l.lot.currentOpSeq)} ({l.lot.lotId})
+            </option>
+          ))}
+        </select>
+      </Field>
 
-        {movableLots.length === 0 ? (
-          <div className="p-6 space-y-4">
-            <p className="text-sm text-slate-700">
-              All lot quantities on <span className="font-mono font-semibold">{wo.woNumber}</span> have already been delivered, scrapped, or returned.
-            </p>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={closeMoveModal}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="p-5 space-y-4">
-            {errorMsg && (
-              <div
-                role="alert"
-                className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs sm:text-sm text-rose-900 font-medium"
-              >
-                {errorMsg}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="mv-lot" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Source Lot & Current Operation
-                </label>
-                <select
-                  id="mv-lot"
-                  value={activeEntry?.lot.lotId || ''}
-                  onChange={(e) => handleSelectLot(e.target.value)}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                >
-                  {movableLots.map((m) => (
-                    <option key={m.lot.lotId} value={m.lot.lotId}>
-                      {m.lot.lotId} ({m.lot.itemCode}) · {formatQty(m.activeQty, m.lot.uom)} {m.lot.uom} @ {m.opLabel}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="mv-mode" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Movement Type
-                </label>
-                <select
-                  id="mv-mode"
-                  value={moveMode}
-                  onChange={(e) => setMoveMode(e.target.value as 'forward' | 'return')}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                >
-                  <option value="forward">Move to Operation / Finished Goods</option>
-                  <option value="return">Return Unused Qty to Store</option>
-                </select>
-              </div>
-            </div>
-
-            {activeEntry && (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-600">
-                  Selected Lot: <strong className="font-mono text-slate-900">{activeEntry.lot.lotId}</strong> · Item{' '}
-                  <strong className="font-mono text-slate-900">{activeEntry.lot.itemCode}</strong>
-                </span>
-                <span className="font-mono font-semibold text-blue-800 tabular-nums">
-                  Available here: {formatQty(activeEntry.activeQty, uom)} {uom}
-                </span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label htmlFor="mv-qty" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Quantity to Move ({uom})
-                </label>
-                <input
-                  id="mv-qty"
-                  type="number"
-                  min={uom === 'pcs' ? 1 : 0.001}
-                  max={activeEntry?.activeQty}
-                  step={qtyStep}
-                  value={qtyMoved}
-                  onChange={(e) => handleQtyMovedChange(Number(e.target.value))}
-                  required
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-
-              {moveMode === 'forward' ? (
-                <div>
-                  <label htmlFor="mv-to-op" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Destination Operation (Pre-filled from Routing)
-                  </label>
-                  <select
-                    id="mv-to-op"
-                    value={toOp}
-                    onChange={(e) => setToOp(Number(e.target.value))}
-                    className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                      'user'
-                    )}`}
-                  >
-                    {wo.routing.map((step) => (
-                      <option key={step.seqNo} value={step.seqNo}>
-                        Seq {step.seqNo} · {step.opCode} — {step.opName}
-                      </option>
-                    ))}
-                    <option value={9999}>Final Completion — Transfer to Finished Goods</option>
-                  </select>
-                </div>
-              ) : (
-                <div className="flex items-end">
-                  <div className="w-full rounded-lg border border-slate-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                    Marks <strong>{formatQty(qtyMoved, uom)} {uom}</strong> as returned to store for order reconciliation.
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {moveMode === 'forward' && (
-              <div className="rounded-lg border border-slate-200 p-3.5 space-y-3 bg-slate-50/60">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-bold text-slate-800">
-                    Outcome Breakdown (Must equal Qty Moved)
-                  </p>
-                  <span
-                    className={`font-mono text-xs font-semibold tabular-nums ${
-                      isReconciled ? 'text-emerald-700' : 'text-rose-700'
-                    }`}
-                  >
-                    {isReconciled
-                      ? `Balanced: ${formatQty(breakdownSum, uom)} / ${formatQty(qtyMoved, uom)} ${uom}`
-                      : `Gap: ${gap > 0 ? `+${gap}` : gap} ${uom}`}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label htmlFor="mv-ok" className="block text-xs font-semibold text-emerald-800 mb-1">
-                      OK / Good ({uom})
-                    </label>
-                    <input
-                      id="mv-ok"
-                      type="number"
-                      min={0}
-                      step={qtyStep}
-                      value={qtyOk}
-                      onChange={(e) => {
-                        setBreakdownTouched(true);
-                        setQtyOk(Number(e.target.value));
-                        setErrorMsg(null);
-                      }}
-                      required
-                      className={`w-full rounded-lg border px-3 py-1.5 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                        'user'
-                      )}`}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="mv-rej" className="block text-xs font-semibold text-rose-800 mb-1">
-                      Rejected / Scrap ({uom})
-                    </label>
-                    <input
-                      id="mv-rej"
-                      type="number"
-                      min={0}
-                      step={qtyStep}
-                      value={qtyRejected}
-                      onChange={(e) => {
-                        setBreakdownTouched(true);
-                        setQtyRejected(Number(e.target.value));
-                        setErrorMsg(null);
-                      }}
-                      required
-                      className={`w-full rounded-lg border px-3 py-1.5 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                        'user'
-                      )}`}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="mv-rew" className="block text-xs font-semibold text-amber-800 mb-1">
-                      Rework Hold ({uom})
-                    </label>
-                    <input
-                      id="mv-rew"
-                      type="number"
-                      min={0}
-                      step={qtyStep}
-                      value={qtyRework}
-                      onChange={(e) => {
-                        setBreakdownTouched(true);
-                        setQtyRework(Number(e.target.value));
-                        setErrorMsg(null);
-                      }}
-                      required
-                      className={`w-full rounded-lg border px-3 py-1.5 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                        'user'
-                      )}`}
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              <div>
-                <label htmlFor="mv-cycle" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Cycle (sec/pc)
-                </label>
-                <input
-                  id="mv-cycle"
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={actualCycleSec}
-                  onChange={(e) => setActualCycleSec(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-              <div>
-                <label htmlFor="mv-setup" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Setup (min)
-                </label>
-                <input
-                  id="mv-setup"
-                  type="number"
-                  min={0}
-                  step="any"
-                  value={actualSetupMin}
-                  onChange={(e) => setActualSetupMin(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-              <div>
-                <label htmlFor="mv-manpower" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Workers
-                </label>
-                <input
-                  id="mv-manpower"
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={manpowerActual}
-                  onChange={(e) => setManpowerActual(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-              <div>
-                <label htmlFor="mv-wc" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Work Centre
-                </label>
-                <input
-                  id="mv-wc"
-                  type="text"
-                  value={workCentre}
-                  onChange={(e) => setWorkCentre(e.target.value)}
-                  className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-              <div className="col-span-2 sm:col-span-1">
-                <label htmlFor="mv-op-name" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Operator
-                </label>
-                <input
-                  id="mv-op-name"
-                  type="text"
-                  value={operator}
-                  onChange={(e) => setOperator(e.target.value)}
-                  required
-                  className={`w-full rounded-lg border px-2.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="mv-approved" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Approved By
-                </label>
-                <input
-                  id="mv-approved"
-                  type="text"
-                  value={approvedBy}
-                  onChange={(e) => setApprovedBy(e.target.value)}
-                  required
-                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-              <div>
-                <label htmlFor="mv-remarks" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Shopfloor Remarks
-                </label>
-                <input
-                  id="mv-remarks"
-                  type="text"
-                  value={remarks}
-                  onChange={(e) => setRemarks(e.target.value)}
-                  placeholder="Optional inspection or batch note"
-                  className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-            </div>
-
-            {outOfSequence && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                {can('approve_estimates') ? (
-                  <label>
-                    <span className="block font-semibold mb-1">This is not the next operation. Reason for changing the sequence</span>
-                    <input required value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} className="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm" />
-                  </label>
-                ) : (
-                  'This is not the next operation. Only a production manager or admin may change the sequence.'
-                )}
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={closeMoveModal}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold cursor-pointer"
-              >
-                <span>Confirm Movement</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
-          </form>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <Field label="What happens with them?" required>
+          <select className={inputClass} value={f.back ? 'back' : 'on'} onChange={(e) => set({ back: e.target.value === 'back' })}>
+            <option value="on">They move on</option>
+            <option value="back">They go back to the store unused</option>
+          </select>
+        </Field>
+        <Field label={`How many (${uom})?`} required hint={`${formatQty(available, uom)} ${uom} are here`}>
+          <input className={inputClass} type="number" min={uom === 'pcs' ? 1 : 0.001} max={available} step={step} value={f.moved} onChange={(e) => set({ moved: e.target.value })} required />
+        </Field>
+        {!f.back && (
+          <Field label="Move to" required>
+            <select className={inputClass} value={f.toOp} onChange={(e) => set({ toOp: Number(e.target.value) })}>
+              {wo.routing.map((r) => <option key={r.seqNo} value={r.seqNo}>{r.seqNo}. {r.opName}{r.seqNo === nextOp ? ' (next)' : ''}</option>)}
+              <option value={9999}>Finished goods{nextOp === 9999 ? ' (next)' : ''}</option>
+            </select>
+          </Field>
         )}
+        {!f.back && (
+          <>
+            <Field label={`Of these rejected (${uom})`}>
+              <input className={inputClass} type="number" min={0} max={moved} step={step} value={f.rejected} onChange={(e) => set({ rejected: e.target.value })} />
+            </Field>
+            <Field label={`Of these for rework (${uom})`}>
+              <input className={inputClass} type="number" min={0} max={moved} step={step} value={f.rework} onChange={(e) => set({ rework: e.target.value })} />
+            </Field>
+          </>
+        )}
+        <Field label="Operator" required>
+          <input className={inputClass} value={operator} onChange={(e) => setOperator(e.target.value)} required />
+        </Field>
       </div>
-    </div>
+
+      {ok < 0 ? (
+        <Notice tone="error">Rejected and rework together are more than the units you move.</Notice>
+      ) : (
+        <p className="text-sm text-slate-800">
+          <strong className="tabular-nums">{formatQty(ok, uom)} {uom}</strong> {f.back ? 'go back to the store.' : `are OK and go to ${place(f.toOp)}.`}
+        </p>
+      )}
+
+      {outOfOrder &&
+        (can('approve_estimates') ? (
+          <Field label="This is not the next operation. Why is the order changed?" required>
+            <input className={inputClass} value={f.reason} onChange={(e) => set({ reason: e.target.value })} required />
+          </Field>
+        ) : (
+          <Notice tone="warn">This is not the next operation. Only a Production Manager or Admin may change the order.</Notice>
+        ))}
+
+      <details className="rounded-lg border border-slate-200 px-3 py-1">
+        <summary className="cursor-pointer text-sm font-semibold text-slate-800">Time, workers and remarks (filled in from the plan)</summary>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3">
+          <Field label="Seconds per unit">
+            <input className={inputClass} type="number" min={0} step="any" value={f.seconds} onChange={(e) => set({ seconds: e.target.value })} />
+          </Field>
+          <Field label="Setup minutes">
+            <input className={inputClass} type="number" min={0} step="any" value={f.setup} onChange={(e) => set({ setup: e.target.value })} />
+          </Field>
+          <Field label="Workers">
+            <input className={inputClass} type="number" min={1} step={1} value={f.workers} onChange={(e) => set({ workers: e.target.value })} />
+          </Field>
+          <Field label="Machine or work place">
+            <select className={inputClass} value={f.workCentre} onChange={(e) => set({ workCentre: e.target.value })}>
+              {!state.machines.some((m) => m.id === f.workCentre) && <option>{f.workCentre}</option>}
+              {state.machines.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.id})</option>)}
+            </select>
+          </Field>
+          <Field label="Approved by">
+            <input className={inputClass} value={approvedBy} onChange={(e) => setApprovedBy(e.target.value)} />
+          </Field>
+          <Field label="Remarks">
+            <input className={inputClass} value={remarks} onChange={(e) => setRemarks(e.target.value)} />
+          </Field>
+        </div>
+      </details>
+
+      <div className="form-actions flex flex-wrap justify-end gap-2">
+        <Btn onClick={onClose}>Cancel</Btn>
+        <Btn type="submit" tone="primary" disabled={ok < 0}>{f.back ? 'Return units' : 'Move units'}</Btn>
+      </div>
+    </form>
   );
 }

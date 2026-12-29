@@ -1,41 +1,74 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Calculator, Pencil } from 'lucide-react';
+import { ArrowLeft, Calculator, Pencil, TriangleAlert } from 'lucide-react';
 import { AttachmentPicker, DocumentLink, PickedFile } from '../components/Attachments';
 import { DispatchPanel, FinishedGoodsPanel, PackagingPanel, QualityPanel } from '../components/FulfilmentPanels';
 import { OrderCharts } from '../components/OrderCharts';
 import { OrderFormModal } from '../components/OrderFormModal';
 import { ConsumptionPanel, EstimatedVsActual, ExecutionSummary, MaterialActions, OperationsPanel, WorkOrderPanel } from '../components/ProductionPanels';
-import { ActionForm, Badge, Btn, Card, DataTable, Meter, ReasonButton, Stat } from '../components/ui';
+import { ActionForm, Badge, Btn, Card, DataTable, GroupedTabs, inputClass, Meter, Notice, ReasonButton, RecordId, Stat, TabGroup } from '../components/ui';
+import { OrderNextStep } from '../components/WorkflowPanels';
 import { useErp } from '../context/ErpContext';
-import { formatDateDDMMMYYYY, formatINR, formatQty, formatRate, formatSignedINR } from '../data/initialErpData';
+import { formatDateDDMMMYYYY, formatDateTime, formatINR, formatQty, formatRate, formatSignedINR, plainWords } from '../data/initialErpData';
 import { CustomerOrder, ExpenseCategory, OrderPayment } from '../types/erp';
 import { calculateOrderCostBreakdown, getOrderStatusStyle } from '../utils/costingEngine';
+import { canDeleteCustomerOrder } from '../utils/erpTransactions';
 import { computeEstimateSummary, computeOrderStageMeters } from '../utils/estimationEngine';
-import { getMaterialPositions, getOrderEstimate, getOrderProgress, getOrderWorkOrders, newestTransactions, orderLines, round2 } from '../utils/orderProgress';
+import { getMaterialPositions, getOrderEstimate, getOrderProgress, getOrderWorkOrders, netOrderValue, newestFirst, newestTransactions, orderLines, round2 } from '../utils/orderProgress';
 import { TODAY_ISO } from '../utils/today';
 
-const TABS = [
-  ['overview', 'Overview'],
-  ['customer', 'Customer Details'],
-  ['bom', 'BOM & Components'],
-  ['estimation', 'Production Estimation'],
-  ['planning', 'Material Planning'],
-  ['inventory', 'Inventory'],
-  ['purchase', 'Purchase Requirements'],
-  ['schedule', 'Production Schedule'],
-  ['employees', 'Employees'],
-  ['machines', 'Machines'],
-  ['consumption', 'Material Consumption'],
-  ['wastage', 'Wastage'],
-  ['quality', 'Quality Control'],
-  ['finished', 'Finished Goods'],
-  ['expenses', 'Expenses'],
-  ['costs', 'Cost Analysis'],
-  ['packaging', 'Packaging'],
-  ['dispatch', 'Dispatch & Delivery'],
-  ['documents', 'Documents'],
-  ['timeline', 'Activity Timeline'],
-] as const;
+/** The parts of an order, grouped in the order of the work. */
+const GROUPS: TabGroup[] = [
+  {
+    id: 'summary',
+    label: 'Summary',
+    tabs: [
+      { id: 'overview', label: 'Overview' },
+      { id: 'customer', label: 'Customer Details' },
+      { id: 'documents', label: 'Documents' },
+      { id: 'timeline', label: 'Activity Timeline' },
+    ],
+  },
+  {
+    id: 'plan',
+    label: 'Plan',
+    tabs: [
+      { id: 'estimation', label: 'Production Estimation' },
+      { id: 'bom', label: 'BOM & Components' },
+      { id: 'planning', label: 'Material Planning' },
+      { id: 'purchase', label: 'Purchase Requirements' },
+      { id: 'inventory', label: 'Inventory' },
+    ],
+  },
+  {
+    id: 'production',
+    label: 'Production',
+    tabs: [
+      { id: 'schedule', label: 'Production Schedule' },
+      { id: 'consumption', label: 'Material Consumption' },
+      { id: 'employees', label: 'Employees' },
+      { id: 'machines', label: 'Machines' },
+      { id: 'wastage', label: 'Wastage' },
+    ],
+  },
+  {
+    id: 'delivery',
+    label: 'Quality and delivery',
+    tabs: [
+      { id: 'quality', label: 'Quality Control' },
+      { id: 'finished', label: 'Finished Goods' },
+      { id: 'packaging', label: 'Packaging' },
+      { id: 'dispatch', label: 'Dispatch & Delivery' },
+    ],
+  },
+  {
+    id: 'money',
+    label: 'Costs',
+    tabs: [
+      { id: 'costs', label: 'Cost Analysis' },
+      { id: 'expenses', label: 'Expenses' },
+    ],
+  },
+];
 
 /** Stage meters open the tab where that stage is worked on. */
 const METER_TABS = ['purchase', 'planning', 'schedule', 'quality', 'packaging', 'dispatch', 'dispatch'];
@@ -50,16 +83,45 @@ function Entry({ rec, children }: { rec: { reversed?: boolean; reversalOf?: stri
   return <>{children}</>;
 }
 
+/** One of the ten key figures. It opens the part of the order that explains it. */
+function Figure({ label, value, note, tone = 'text-slate-900', onClick }: { label: string; value: React.ReactNode; note?: React.ReactNode; tone?: string; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className="flex flex-col justify-start bg-white px-3 sm:px-4 py-2.5 text-left min-w-0 hover:bg-blue-50 cursor-pointer">
+      <span className="block text-xs text-slate-600">{label}</span>
+      <span className={`block text-base font-bold tabular-nums break-words ${tone}`}>{value}</span>
+      {note && <span className="block text-xs text-slate-600">{note}</span>}
+    </button>
+  );
+}
+
 export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBack: () => void }) {
   const erp = useErp();
-  const { state, orderTab, setOrderTab, can, canOpen, openEstimate, reverseEntry } = erp;
+  const { state, view, show, can, canOpen, openEstimate, reverseEntry } = erp;
   const [editing, setEditing] = useState(false);
   const [files, setFiles] = useState<PickedFile[]>([]);
-  const activeTabRef = useRef<HTMLButtonElement>(null);
-  const tab = TABS.some(([id]) => id === orderTab) ? orderTab : 'overview';
+  const tab = GROUPS.flatMap((g) => g.tabs).find((t) => t.id === view.section)?.id || 'overview';
+
+  const sections = useRef<HTMLDivElement>(null);
+  /** Shows the card of a to-do, or else the opened part from its top. */
+  const bringIntoView = (step?: string, smooth = true) => {
+    const card = step && document.querySelector(`[data-step~="${step}"]`);
+    const still = !smooth || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    (card || sections.current)?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
+  };
+  // Somebody who comes from a to-do wants its form, not the figures above it.
   useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'center' });
-  }, [tab]);
+    if (view.step || tab !== 'overview') bringIntoView(view.step, false);
+  }, []);
+  // The same for the button in a message.
+  useEffect(() => {
+    if (view.step) bringIntoView(view.step);
+  }, [view]);
+  const openTab = (id: string) => show({ tab: 'orders', id: order.orderId, section: id });
+  /** For links outside the tab bar: also brings the opened part into view. */
+  const goTo = (id: string, step?: string) => {
+    openTab(id);
+    requestAnimationFrame(() => bringIntoView(step));
+  };
 
   const est = getOrderEstimate(state, order.orderId);
   const summary = est ? computeEstimateSummary(est, order, state) : null;
@@ -74,29 +136,45 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
   const open = !['Closed', 'Cancelled'].includes(order.status);
   const needsMaterial = open && !['Dispatched', 'Delivered'].includes(order.status);
   const short = materials.filter((m) => m.shortageQty > 0);
+  const mayRequest = can('manage_procurement') || can('manage_inventory') || can('manage_production') || can('manage_estimates');
+  const notAsked = short.some((m) => m.shortageQty - m.onOrderQty > 0.0005);
   const plannedMaterial = materials.reduce((s, m) => s + m.netIssuedValue, 0);
   const wastagePct = plannedMaterial > 0 ? round2((cost.wastageCost / plannedMaterial) * 100) : 0;
   const customer = state.customers.find((c) => c.id === order.customerId);
-  const late = summary && summary.completionDate > order.expectedDeliveryDate;
-  const goTo = (id: string) => setOrderTab(id);
+  /** The day the last goods arrived, once the whole order is delivered. */
+  const deliveredOn = ['Delivered', 'Closed'].includes(order.status)
+    ? state.dispatchRecords.filter((d) => d.orderId === order.orderId && d.status !== 'Cancelled').map((d) => d.deliveryDate || d.dispatchDate).sort().pop()
+    : undefined;
+  const late = (deliveredOn || summary?.completionDate || '') > order.expectedDeliveryDate;
+  /** Wastage that was entered at an operation and not as use of material. */
+  const lineWaste = state.wastageLogs.filter((w) => woSet.has(w.woNumber) && !w.usageId);
+  const stepName = (woNumber: string, opCode?: string) => workOrders.find((w) => w.woNumber === woNumber)?.routing.find((r) => r.opCode === opCode)?.opName || opCode;
   const openWos = workOrders.filter((w) => !['Closed', 'Cancelled'].includes(w.status));
   const activeStaff = state.employees.filter((e) => e.status === 'Active');
   const reverseBtn = (kind: Parameters<typeof reverseEntry>[0], id: string, allowed: boolean) =>
     open && allowed && <ReasonButton label="Reverse" title={`Reverse ${id}`} onConfirm={(r) => reverseEntry(kind, id, r)} />;
 
+  /** Shop-floor entries need an open work order. This says what is missing instead of showing a dead form. */
+  const notYet = (what: string) =>
+    openWos.length === 0 && open && (
+      <Notice tone="warn" action={workOrders.length === 0 ? <Btn onClick={() => goTo('schedule')}>Open Production Schedule</Btn> : undefined}>
+        {workOrders.length === 0 ? `${what} when the order is released to production.` : 'The work orders of this order are closed, so nothing can be added here.'}
+      </Notice>
+    );
+
   const stepOptions = (woNumber?: string) =>
     (workOrders.find((w) => w.woNumber === woNumber) || openWos[0])?.routing.map((r) => ({ value: r.opCode, label: `${r.seqNo} ${r.opName}` })) || [];
 
   const content: Record<string, () => React.ReactNode> = {
-    overview: () => (
-      <>
-        <Card title="Order">
+    overview: () => {
+      const details = (
+        <Card title="Order" key="order">
           <DataTable
             rows={lines}
             rowKey={(l) => l.productCode}
             empty="No products."
             columns={[
-              { label: 'Product', render: (l) => <><strong>{l.productName}</strong><br /><span className="font-mono text-slate-500">{l.productCode}</span></> },
+              { label: 'Product', render: (l) => <><strong>{l.productName}</strong><br /><span className="text-slate-600">{l.productCode}</span></> },
               { label: 'Specification', render: (l) => l.spec || '-' },
               { label: 'Quantity', num: true, render: (l) => `${formatQty(l.qty, l.uom)} ${l.uom}` },
               { label: 'Unit price', num: true, render: (l) => formatRate(l.unitPrice) },
@@ -116,7 +194,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
                 : ['Balance to receive', formatINR(cost.balanceReceivable)],
               ['Delivery instructions', order.specialInstructions || '-'],
             ].map(([k, v]) => (
-              <div key={k}><dt className="text-slate-500">{k}</dt><dd className="font-semibold text-slate-900">{v}</dd></div>
+              <div key={k}><dt className="text-slate-600">{k}</dt><dd className="font-semibold text-slate-900">{v}</dd></div>
             ))}
           </dl>
           {can('manage_orders') && open && (
@@ -126,14 +204,32 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
                   <p className="text-xs text-slate-600">Use this when the customer accepts less than the ordered quantity.</p>
                 </ReasonButton>
               )}
-              <ReasonButton label="Close order" title={`Close ${order.orderId}`} disabled={order.status !== 'Delivered'} onConfirm={(r) => erp.updateOrderStatus(order.orderId, 'Closed', r)} />
-              <ReasonButton label="Cancel order" tone="danger" disabled={progress.dispatchedQty > 0} title={`Cancel ${order.orderId}`} onConfirm={(r) => erp.updateOrderStatus(order.orderId, 'Cancelled', r)}>
-                <p className="text-xs text-slate-600">Reserved material goes back to free stock.</p>
-              </ReasonButton>
+              {order.status === 'Delivered' && <ReasonButton label="Close order" title={`Close ${order.orderId}`} onConfirm={(r) => erp.updateOrderStatus(order.orderId, 'Closed', r)} />}
+              {progress.dispatchedQty === 0 && (
+                <ReasonButton label="Cancel order" tone="danger" title={`Cancel ${order.orderId}`} onConfirm={(r) => erp.updateOrderStatus(order.orderId, 'Cancelled', r)}>
+                  <p className="text-sm text-slate-700">The order stays in the list as cancelled. Reserved material goes back to free stock.</p>
+                </ReasonButton>
+              )}
+              {canDeleteCustomerOrder(order, state).ok && (
+                <ReasonButton
+                  label="Delete order"
+                  tone="danger"
+                  title={`Delete ${order.orderId}`}
+                  onConfirm={(r) => {
+                    const res = erp.deleteCustomerOrder(order.orderId, r);
+                    if (res.ok) onBack();
+                    return res;
+                  }}
+                >
+                  <p className="text-sm text-slate-700">The order and its estimate are removed. Only the reason stays in the activity log.</p>
+                </ReasonButton>
+              )}
             </div>
           )}
         </Card>
-        <Card title="Payments">
+      );
+      const payments = (
+        <Card title="Payments" key="payments" step="collect">
           <DataTable
             rows={order.payments}
             rowKey={(p) => p.id}
@@ -148,19 +244,34 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           />
           {(can('manage_finance') || can('manage_orders')) && order.status !== 'Cancelled' && (
             <ActionForm
-              fields={[
-                { name: 'amount', label: 'Amount (₹)', type: 'number', required: true },
-                { name: 'type', label: 'Type', type: 'select', options: ['Partial', 'Advance', 'Final', 'Refund'] },
-                { name: 'method', label: 'Method', type: 'select', options: ['NEFT', 'RTGS', 'UPI', 'Cheque', 'Cash'] },
-                { name: 'reference', label: 'Reference' },
-              ]}
+              fields={(v) => {
+                const due = cost.balanceReceivable;
+                const all = due > 0 && Number(v.amount) >= due - 0.005;
+                return [
+                  { name: 'amount', label: 'Amount (₹)', type: 'number', required: true, value: order.status === 'Delivered' && due > 0 ? due : undefined, hint: due > 0 ? `Balance ${formatINR(due)}` : 'Everything is paid' },
+                  { name: 'type', label: 'Type', type: 'select', value: all ? 'Final' : progress.dispatchedQty > 0 ? 'Partial' : 'Advance', options: ['Partial', 'Advance', 'Final', 'Refund'] },
+                  { name: 'method', label: 'Method', type: 'select', options: ['NEFT', 'RTGS', 'UPI', 'Cheque', 'Cash'] },
+                  { name: 'reference', label: 'Reference' },
+                ];
+              }}
               submitLabel="Add payment"
               onSubmit={(v) => erp.addOrderPayment(order.orderId, { date: TODAY_ISO, amount: Number(v.amount), type: v.type as OrderPayment['type'], method: v.method, reference: v.reference })}
             />
           )}
         </Card>
-      </>
-    ),
+      );
+      const toCollect = order.status === 'Delivered' && cost.balanceReceivable > 0.005;
+      return (
+        <>
+          {toCollect ? [payments, details] : [details, payments]}
+          <Card title="Progress of each stage" note="Worked out from the saved entries. Select a stage to open it.">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-4">
+              {meters.map((m, i) => <Meter key={m.label} label={m.label} pct={m.pct} detail={m.detail} onClick={() => goTo(METER_TABS[i])} />)}
+            </div>
+          </Card>
+        </>
+      );
+    },
 
     customer: () => (
       <Card title={order.customerName}>
@@ -169,7 +280,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
             ['Customer ID', order.customerId], ['Contact on this order', order.customerContact], ['Deliver to', order.customerAddress], ['Email', customer?.email], ['GST number', customer?.gstNo], ['Customer type', customer?.customerType],
             ['Billing address', customer?.billingAddress || customer?.address], ['Payment terms', customer?.paymentTerms], ['Notes', customer?.notes],
           ].map(([k, v]) => (
-            <div key={k}><dt className="text-slate-500">{k}</dt><dd className="font-semibold text-slate-900 break-words">{v || '-'}</dd></div>
+            <div key={k}><dt className="text-slate-600">{k}</dt><dd className="font-semibold text-slate-900 break-words">{v || '-'}</dd></div>
           ))}
         </dl>
         <DataTable
@@ -178,24 +289,24 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           empty="This customer has no other order."
           onRowClick={(o) => erp.openOrderDetails(o.orderId)}
           columns={[
-            { label: 'Other orders', render: (o) => <strong className="font-mono text-blue-800">{o.orderId}</strong> },
+            { label: 'Other orders', render: (o) => <strong className="text-blue-800">{o.orderId}</strong> },
             { label: 'Product', render: (o) => o.productName },
             { label: 'Status', render: (o) => <Badge>{o.status}</Badge> },
-            { label: 'Value', num: true, render: (o) => formatINR(o.orderValue) },
+            { label: 'Value', num: true, render: (o) => formatINR(netOrderValue(o)) },
           ]}
         />
       </Card>
     ),
 
     bom: () => (
-      <Card title="BOM of this order" note={`Version ${order.bomVersionSnapshot || 'none'}. Later changes to the BOM do not change this order.`}>
+      <Card title="Material list (BOM) of this order" note={`Version ${order.bomVersionSnapshot || 'none'}, as it was when the order was created. Later changes to the product do not change this order.`}>
         <DataTable
           rows={order.bomSnapshot}
           rowKey={(l, i) => `${l.childItemCode}-${i}`}
-          empty="The product had no approved BOM when the order was created."
+          empty="The product had no approved material list when the order was created."
           columns={[
             ...(lines.length > 1 ? [{ label: 'Product', render: (l: (typeof order.bomSnapshot)[number]) => lines.find((x) => x.productCode === l.parentCode)?.productName || l.parentCode || '-' }] : []),
-            { label: 'Component', render: (l) => <><strong>{l.itemName}</strong><br /><span className="font-mono text-slate-500">{l.childItemCode}</span></> },
+            { label: 'Component', render: (l) => <><strong>{l.itemName}</strong><br /><span className="text-slate-600">{l.childItemCode}</span></> },
             { label: 'Per unit', num: true, render: (l) => `${l.qtyPer} ${l.uom}` },
             { label: 'Standard wastage', num: true, render: (l) => `${l.scrapPct}%` },
             { label: 'Recoverable', num: true, render: (l) => `${l.recoverablePct || 0}%` },
@@ -211,7 +322,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
         <>
           <Card
             title={`Estimate version ${est.version}: ${est.status}`}
-            note={est.approvedBy ? `Approved by ${est.approvedBy}, ${est.approvedAt}` : est.rejectedReason ? `Rejected: ${est.rejectedReason}` : undefined}
+            note={est.approvedBy ? `Approved by ${est.approvedBy}, ${formatDateTime(est.approvedAt)}` : est.rejectedReason ? `Rejected: ${est.rejectedReason}` : undefined}
             action={canOpen('estimation') ? <Btn tone="primary" onClick={() => openEstimate(order.orderId)}>Open estimate</Btn> : undefined}
           >
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -232,7 +343,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
               empty="The estimate was not changed."
               columns={[
                 { label: 'No.', render: (r) => r.revNo },
-                { label: 'When', render: (r) => r.timestamp },
+                { label: 'When', render: (r) => formatDateTime(r.timestamp) },
                 { label: 'By', render: (r) => r.updatedBy },
                 { label: 'Reason', render: (r) => r.reason },
                 { label: 'Cost before', num: true, render: (r) => formatINR(r.prevTotalCost) },
@@ -244,7 +355,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           </Card>
         </>
       ) : (
-        <Card title="Estimate"><p className="text-xs text-slate-600">This order was made before cost estimation existed.</p></Card>
+        <Card title="Estimate"><p className="text-sm text-slate-700">This order was made before cost estimation existed.</p></Card>
       ),
 
     planning: () => (
@@ -258,7 +369,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           rowKey={(m) => m.itemCode}
           empty="No materials."
           columns={[
-            { label: 'Material', render: (m) => <><strong>{m.itemName}</strong><br /><span className="font-mono text-slate-500">{m.itemCode} ({m.uom})</span></> },
+            { label: 'Material', render: (m) => <><strong>{m.itemName}</strong><br /><span className="text-slate-600">{m.itemCode} ({m.uom})</span></> },
             { label: 'Net need', num: true, render: (m) => formatQty(m.plannedNetQty, m.uom) },
             { label: 'Wastage', num: true, render: (m) => formatQty(m.plannedWastageQty, m.uom) },
             { label: 'To issue', num: true, render: (m) => formatQty(m.plannedIssueQty, m.uom) },
@@ -280,14 +391,14 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           rowKey={(t) => t.id}
           empty="No stock movement yet."
           columns={[
-            { label: 'Entry', render: (t) => <><span className="font-mono">{t.id}</span><br /><span className="text-slate-500">{t.timestamp}</span></> },
+            { label: 'Entry', render: (t) => <RecordId id={t.id} date={formatDateTime(t.timestamp)} /> },
             { label: 'Type', render: (t) => t.type },
             { label: 'Item', render: (t) => state.items.find((i) => i.code === t.itemCode)?.name || t.itemCode },
             { label: 'Stock change', num: true, render: (t) => formatQty(t.qtyChange, t.uom) },
             { label: 'Reserve change', num: true, render: (t) => (t.reserveChange ? formatQty(t.reserveChange, t.uom) : '-') },
             { label: 'Stock after', num: true, render: (t) => formatQty(t.afterQty, t.uom) },
             { label: 'Value', num: true, render: (t) => formatINR(t.totalValue) },
-            { label: 'Reference', render: (t) => <><span className="font-mono">{t.referenceId}</span><br /><span className="text-slate-500">{t.performedBy}. {t.remarks}</span></> },
+            { label: 'Reference', render: (t) => <><span className="whitespace-nowrap">{t.referenceId}</span><span className="block text-slate-600">{t.performedBy}. {t.remarks}</span></> },
           ]}
         />
       </Card>
@@ -297,7 +408,8 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
       <>
         <Card
           title="Shortages"
-          action={short.length > 0 && needsMaterial && (can('manage_procurement') || can('manage_inventory') || can('manage_production') || can('manage_estimates')) ? <Btn tone="primary" onClick={() => erp.requestShortages(order.orderId)}>Request all shortages</Btn> : undefined}
+          note={short.length > 0 && !notAsked ? 'The missing quantity is already requested or ordered.' : undefined}
+          action={notAsked && needsMaterial && mayRequest ? <Btn tone="primary" onClick={() => erp.requestShortages(order.orderId)}>Request all shortages</Btn> : undefined}
         >
           <DataTable
             rows={short}
@@ -306,7 +418,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
             columns={[
               { label: 'Material', render: (m) => <strong>{m.itemName}</strong> },
               { label: 'Short', num: true, render: (m) => `${formatQty(m.shortageQty, m.uom)} ${m.uom}` },
-              { label: 'Requested or ordered', num: true, render: (m) => formatQty(m.onOrderQty, m.uom) },
+              { label: 'Requested or ordered', num: true, render: (m) => `${formatQty(m.onOrderQty, m.uom)} ${m.uom}` },
               { label: 'Expected cost', num: true, render: (m) => formatINR(m.shortageQty * m.unitCost) },
               { label: 'Supplier', render: (m) => state.items.find((i) => i.code === m.itemCode)?.supplier || '-' },
             ]}
@@ -318,7 +430,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
             rowKey={(p) => p.id}
             empty="No purchase request."
             columns={[
-              { label: 'Request', render: (p) => <strong className="font-mono">{p.id}</strong> },
+              { label: 'Request', render: (p) => <strong>{p.id}</strong> },
               { label: 'Item', render: (p) => state.items.find((i) => i.code === p.itemCode)?.name || p.itemCode },
               { label: 'Quantity', num: true, render: (p) => `${formatQty(p.requestedQty, p.uom)} ${p.uom}` },
               { label: 'Status', render: (p) => <Badge>{p.status}</Badge> },
@@ -330,7 +442,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
             rowKey={(p) => p.poId}
             empty="No purchase order."
             columns={[
-              { label: 'Purchase order', render: (p) => <strong className="font-mono">{p.poId}</strong> },
+              { label: 'Purchase order', render: (p) => <strong>{p.poId}</strong> },
               { label: 'Supplier', render: (p) => p.supplierName },
               { label: 'Items', render: (p) => p.items.map((i) => <span key={i.itemCode} className="block">{state.items.find((x) => x.code === i.itemCode)?.name || i.itemCode}: {i.receivedQty} of {i.orderedQty} received</span>) },
               { label: 'Status', render: (p) => <Badge>{p.status}</Badge> },
@@ -345,33 +457,33 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
       <>
         <ExecutionSummary order={order} />
         <WorkOrderPanel order={order} />
+        {workOrders.map((w) => <OperationsPanel key={w.woNumber} wo={w} />)}
         {summary && (
           <Card title="Planned schedule" note={`Completion ${formatDateDDMMMYYYY(summary.completionDate)}, ${summary.workingDays} working days`}>
-            {summary.scheduleConflicts.map((c) => <p key={c} className="text-xs text-amber-800">{c}</p>)}
+            {summary.scheduleConflicts.map((c) => <p key={c} className="flex items-start gap-2 text-xs text-amber-900"><TriangleAlert className="w-4 h-4 shrink-0" /> {c}</p>)}
             <DataTable
               rows={summary.timeline}
               rowKey={(t, i) => `${t.opSeq}-${i}`}
               empty="No operations planned."
               columns={[
-                { label: 'Operation', render: (t) => <><strong>{t.opName}</strong>{t.parallelWithPrev && <span className="text-slate-500"> (parallel)</span>}</> },
+                { label: 'Operation', render: (t) => <><strong>{t.opName}</strong>{t.parallelWithPrev && <span className="text-slate-600"> (parallel)</span>}</> },
                 { label: 'Machine', render: (t) => state.machines.find((m) => m.id === t.machineId)?.name || 'Manual' },
-                { label: 'Start', render: (t) => t.start.replace('T', ' ') },
-                { label: 'End', render: (t) => t.end.replace('T', ' ') },
+                { label: 'Start', render: (t) => formatDateTime(t.start) },
+                { label: 'End', render: (t) => formatDateTime(t.end) },
                 { label: 'Hours', num: true, render: (t) => t.totalHours },
               ]}
             />
           </Card>
         )}
-        {workOrders.map((w) => <OperationsPanel key={w.woNumber} wo={w} />)}
       </>
     ),
 
     employees: () => (
       <Card title="Labour hours" note={`${cost.labourHours} hours, ${formatINR(cost.labourCost)}`}>
-        {can('manage_workforce') && open && (
+        {can('manage_workforce') && notYet('Hours can be entered')}
+        {can('manage_workforce') && open && openWos.length > 0 && (
           <ActionForm
             submitLabel="Add hours"
-            disabledReason={openWos.length === 0 ? 'Release a work order first.' : undefined}
             fields={(v) => [
               { name: 'woNumber', label: 'Work order', type: 'select', options: openWos.map((w) => w.woNumber) },
               { name: 'operationCode', label: 'Operation', type: 'select', options: stepOptions(v.woNumber) },
@@ -398,7 +510,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           columns={[
             { label: 'Date', render: (l) => formatDateDDMMMYYYY(l.date) },
             { label: 'Employee', render: (l) => <strong>{l.employeeName}</strong> },
-            { label: 'Work order and operation', render: (l) => `${l.woNumber} ${l.operationCode}` },
+            { label: 'Work order and operation', render: (l) => <RecordId id={l.woNumber}>{stepName(l.woNumber, l.operationCode)}</RecordId> },
             { label: 'Regular', num: true, render: (l) => l.regularHours },
             { label: 'Overtime', num: true, render: (l) => l.overtimeHours },
             { label: 'Rate', num: true, render: (l) => formatRate(l.hourlyRate) },
@@ -412,10 +524,10 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
 
     machines: () => (
       <Card title="Machine hours" note={`${cost.machineHours} hours, ${formatINR(cost.machineCost)}`}>
-        {can('manage_production') && open && (
+        {can('manage_production') && notYet('Machine hours can be entered')}
+        {can('manage_production') && open && openWos.length > 0 && (
           <ActionForm
             submitLabel="Add machine hours"
-            disabledReason={openWos.length === 0 ? 'Release a work order first.' : undefined}
             fields={(v) => {
               const m = state.machines.find((x) => x.id === v.machineId);
               return [
@@ -447,7 +559,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           columns={[
             { label: 'Date', render: (m) => formatDateDDMMMYYYY(m.date) },
             { label: 'Machine', render: (m) => <strong>{m.machineName}</strong> },
-            { label: 'Work order and operation', render: (m) => `${m.woNumber} ${m.operationCode || ''}` },
+            { label: 'Work order and operation', render: (m) => <RecordId id={m.woNumber}>{stepName(m.woNumber, m.operationCode)}</RecordId> },
             { label: 'Hours', num: true, render: (m) => m.actualHours },
             { label: 'Downtime', num: true, render: (m) => m.downtimeHours },
             { label: 'kWh', num: true, render: (m) => m.energyKwh },
@@ -462,9 +574,9 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
 
     consumption: () => (
       <>
-        <ConsumptionPanel order={order} />
-        {openWos.length === 0 && open && <p className="text-xs text-slate-600">Release a work order in Production Schedule to issue material.</p>}
+        {notYet('Material can be given out')}
         {open && openWos.map((w) => <MaterialActions key={w.woNumber} order={order} wo={w} />)}
+        <ConsumptionPanel order={order} />
       </>
     ),
 
@@ -476,11 +588,11 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           <Stat label="Scrap recovered" value={formatINR(cost.scrapRecoveries)} />
           <Stat label="Lost in rejected units" value={formatINR(cost.rejectionLossValue)} />
         </div>
-        <Card title="Use and wastage entries" action={open && (can('manage_production') || can('manage_inventory')) ? <Btn onClick={() => goTo('consumption')}>Add entry</Btn> : undefined}>
+        <Card title="Use and wastage entries" action={open && openWos.length > 0 && (can('manage_production') || can('manage_inventory')) ? <Btn onClick={() => goTo('consumption')}>Add entry</Btn> : undefined}>
           <DataTable
             rows={(state.materialUsageLogs || []).filter(mine)}
             rowKey={(u) => u.id}
-            empty="No use or wastage recorded yet."
+            empty={lineWaste.length > 0 ? '' : 'No use or wastage recorded yet.'}
             columns={[
               { label: 'Date', render: (u) => formatDateDDMMMYYYY(u.date) },
               { label: 'Material', render: (u) => <strong>{state.items.find((i) => i.code === u.itemCode)?.name || u.itemCode}</strong> },
@@ -493,18 +605,18 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
               { label: '', render: (u) => <Entry rec={u}>{reverseBtn('usage', u.id, can('manage_production') || can('manage_inventory'))}</Entry> },
             ]}
           />
-          {state.wastageLogs.some((w) => woSet.has(w.woNumber)) && (
-            <DataTable
-              rows={state.wastageLogs.filter((w) => woSet.has(w.woNumber))}
-              rowKey={(w) => w.id}
-              empty=""
-              columns={[
-                { label: 'Earlier entries', render: (w) => <span className="font-mono">{w.id}</span> },
-                { label: 'Material', render: (w) => state.items.find((i) => i.code === w.itemCode)?.name || w.itemCode },
-                { label: 'Work order', render: (w) => w.woNumber },
-              ]}
-            />
-          )}
+          <DataTable
+            rows={lineWaste}
+            rowKey={(w) => w.id}
+            empty=""
+            columns={[
+              { label: 'Lost at an operation', render: (w) => <RecordId id={w.id} date={formatDateDDMMMYYYY(w.loggedAt)} /> },
+              { label: 'Item', render: (w) => <strong>{state.items.find((i) => i.code === w.itemCode)?.name || w.itemCode}</strong> },
+              { label: 'Wastage', num: true, render: (w) => `${formatQty(w.wastageQty, w.uom)} ${w.uom}` },
+              { label: 'Where and why', render: (w) => [w.stageName, w.category].filter(Boolean).join(', ') },
+              { label: 'Cost', num: true, render: (w) => formatINR(w.wastageQty * w.ratePerUnit) },
+            ]}
+          />
         </Card>
       </>
     ),
@@ -541,13 +653,16 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           columns={[
             { label: 'Date', render: (e) => formatDateDDMMMYYYY(e.date) },
             { label: 'Category', render: (e) => e.category },
-            { label: 'Description', render: (e) => <><strong>{e.description}</strong><br /><span className="text-slate-500">{[e.vendorOrEmployee, e.documentRef].filter(Boolean).join(', ')}</span></> },
+            { label: 'Description', render: (e) => <><strong>{e.description}</strong><br /><span className="text-slate-600">{[e.vendorOrEmployee, e.documentRef].filter(Boolean).join(', ')}</span></> },
             { label: 'Amount', num: true, render: (e) => formatINR(e.amount) },
             {
               label: 'Payment',
               render: (e) =>
                 can('manage_finance') && !e.reversed && !e.reversalOf ? (
-                  <Btn onClick={() => erp.setExpensePaymentStatus(e.id, e.paymentStatus === 'Paid' ? 'Pending' : 'Paid')}>{e.paymentStatus === 'Paid' ? 'Paid' : 'Mark paid'}</Btn>
+                  <select aria-label={`Payment of ${e.description}`} value={e.paymentStatus} onChange={(ev) => erp.setExpensePaymentStatus(e.id, ev.target.value as 'Pending' | 'Paid')} className={`${inputClass} min-w-28 px-2 text-xs`}>
+                    <option>Pending</option>
+                    <option>Paid</option>
+                  </select>
                 ) : (
                   e.paymentStatus
                 ),
@@ -589,7 +704,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
             { label: 'Document', render: (d) => <DocumentLink doc={d} /> },
             { label: 'Category', render: (d) => d.category },
             { label: 'Notes', render: (d) => d.notes || '-' },
-            { label: 'Added', render: (d) => `${d.uploadedBy}, ${d.uploadedAt}` },
+            { label: 'Added', render: (d) => `${d.uploadedBy}, ${formatDateTime(d.uploadedAt)}` },
           ]}
         />
         <ActionForm
@@ -621,7 +736,7 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
               rowKey={(e, i) => `${e.id}-${i}`}
               empty="No status change yet."
               columns={[
-                { label: 'When', render: (e) => <span className="whitespace-nowrap">{e.timestamp}</span> },
+                { label: 'When', render: (e) => <span className="whitespace-nowrap">{formatDateTime(e.timestamp)}</span> },
                 { label: 'Status', render: (e) => <Badge>{e.status}</Badge> },
                 { label: 'By', render: (e) => e.changedBy },
                 { label: 'Remarks', render: (e) => e.remarks },
@@ -630,14 +745,14 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
           </Card>
           <Card title="All activity">
             <DataTable
-              rows={state.auditLogs.filter((a) => ids.includes(a.entityId) || a.details.includes(order.orderId))}
+              rows={newestFirst(state.auditLogs.filter((a) => ids.includes(a.entityId) || a.details.includes(order.orderId)))}
               rowKey={(a) => a.id}
               empty="No activity recorded yet."
               columns={[
-                { label: 'When', render: (a) => <span className="whitespace-nowrap">{a.timestamp}</span> },
+                { label: 'When', render: (a) => <span className="whitespace-nowrap">{formatDateTime(a.timestamp)}</span> },
                 { label: 'By', render: (a) => a.user },
-                { label: 'Action', render: (a) => a.action },
-                { label: 'Record', render: (a) => <span className="font-mono">{a.entityId}</span> },
+                { label: 'Action', render: (a) => plainWords(a.action) },
+                { label: 'Record', render: (a) => a.entityId },
                 { label: 'Details', render: (a) => a.details },
               ]}
             />
@@ -647,80 +762,75 @@ export function OrderDetailsPage({ order, onBack }: { order: CustomerOrder; onBa
     },
   };
 
+  const cancelled = order.status === 'Cancelled';
+  const profit = summary?.expectedProfit ?? cost.netProfit;
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <Btn onClick={onBack}><ArrowLeft className="w-3.5 h-3.5" /> Orders</Btn>
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 font-mono">{order.orderId}</h2>
-              <span className={`border text-xs font-semibold px-2.5 py-0.5 rounded-md ${getOrderStatusStyle(order.status)}`}>{order.status}</span>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <Btn onClick={onBack} aria-label="Back to the orders" className="shrink-0"><ArrowLeft className="w-4 h-4" /> Orders</Btn>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">{order.orderId}</h2>
+              <Badge className={getOrderStatusStyle(order.status)}>{order.status}</Badge>
+              {open && order.priority.startsWith('High') && <Badge className="bg-amber-50 text-amber-900 border-amber-300">Urgent</Badge>}
             </div>
-            <p className="text-sm text-slate-600 mt-1">{order.customerName}: {lines.map((l) => `${l.productName}, ${formatQty(l.qty, l.uom)} ${l.uom}`).join('; ')}</p>
+            <p className="text-sm text-slate-700 mt-0.5">{order.customerName}: {lines.map((l) => `${l.productName}, ${formatQty(l.qty, l.uom)} ${l.uom}`).join('; ')}</p>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
           {can('manage_orders') && open && workOrders.length === 0 && est?.status !== 'Approved' && (
             <Btn onClick={() => setEditing(true)}><Pencil className="w-3.5 h-3.5" /> Edit order</Btn>
           )}
-          {canOpen('estimation') && <Btn tone="primary" onClick={() => openEstimate(order.orderId)}><Calculator className="w-3.5 h-3.5" /> Cost estimate</Btn>}
+          {canOpen('estimation') && <Btn onClick={() => openEstimate(order.orderId)}><Calculator className="w-3.5 h-3.5" /> Cost estimate</Btn>}
         </div>
       </div>
 
-      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
-        <Stat label="Order value" value={formatINR(cost.netOrderRevenue)} onClick={() => goTo('overview')} />
-        <Stat label="Quantity" value={progress.orderedQty.toLocaleString('en-IN')} onClick={() => goTo('overview')} />
-        <Stat label="Estimated total cost" value={formatINR(cost.estimatedTotalCost)} onClick={() => goTo('estimation')} />
-        <Stat label="Actual total cost" value={formatINR(cost.totalActualOrderCost)} onClick={() => goTo('costs')} />
-        <Stat
+      <OrderNextStep
+        order={order}
+        onOpen={goTo}
+        actions={{ close: <ReasonButton label="Close order" tone="primary" title={`Close ${order.orderId}`} onConfirm={(r) => erp.updateOrderStatus(order.orderId, 'Closed', r)} /> }}
+      />
+
+      <section className="grid grid-cols-2 sm:grid-cols-5 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200" aria-label="Key figures of the order">
+        <Figure label="Order value" value={formatINR(cost.netOrderRevenue)} note={`Received ${formatINR(cost.totalPaymentsReceived)}`} onClick={() => goTo('overview')} />
+        <Figure label="Order quantity" value={`${progress.orderedQty.toLocaleString('en-IN')} ${order.uom}`} note={lines.length > 1 ? `${lines.length} products` : undefined} onClick={() => goTo('overview')} />
+        <Figure label="Estimated total cost" value={formatINR(cost.estimatedTotalCost)} note={est ? est.status : undefined} onClick={() => goTo('estimation')} />
+        <Figure label="Actual total cost" value={formatINR(cost.totalActualOrderCost)} note={order.status === 'Closed' ? 'Final' : 'Spent so far'} onClick={() => goTo('costs')} />
+        <Figure
           label="Expected profit"
-          value={order.status === 'Cancelled' ? '-' : summary ? formatINR(summary.expectedProfit) : formatSignedINR(cost.netProfit)}
-          tone={order.status === 'Cancelled' ? 'text-slate-900' : (summary?.expectedProfit ?? cost.netProfit) >= 0 ? 'text-emerald-700' : 'text-rose-700'}
-          note={order.status === 'Cancelled' ? `Order cancelled, ${formatINR(cost.totalActualOrderCost)} spent` : cost.isRealised ? `Actual on dispatched ${formatSignedINR(cost.netProfit)}` : undefined}
+          value={cancelled ? '-' : formatSignedINR(profit)}
+          tone={cancelled ? undefined : profit >= 0 ? 'text-emerald-700' : 'text-rose-700'}
+          note={cancelled ? `Order cancelled, ${formatINR(cost.totalActualOrderCost)} spent` : cost.isRealised ? `Actual, on dispatched goods: ${formatSignedINR(cost.netProfit)}` : undefined}
           onClick={() => goTo('costs')}
         />
-        <Stat label="Cost per unit" value={summary ? formatRate(summary.estimatedCostPerUnit) : '-'} note={progress.acceptedQty > 0 ? `Actual ${formatRate(cost.costPerAcceptedUnit)}` : 'Estimated'} onClick={() => goTo('costs')} />
-        <Stat
+        <Figure
+          label="Cost per unit"
+          value={summary ? formatRate(summary.estimatedCostPerUnit) : progress.acceptedQty > 0 ? formatRate(cost.costPerAcceptedUnit) : '-'}
+          note={!summary ? 'Actual' : progress.acceptedQty > 0 ? `Actual ${formatRate(cost.costPerAcceptedUnit)}` : 'Estimated'}
+          onClick={() => goTo('costs')}
+        />
+        <Figure
           label="Material availability"
           value={short.length > 0 ? `${short.length} short` : 'Available'}
           tone={short.length > 0 ? 'text-rose-700' : 'text-emerald-700'}
-          note={short.map((m) => m.itemName).join(', ')}
+          note={short.slice(0, 2).map((m) => m.itemName).join(', ') || undefined}
           onClick={() => goTo('planning')}
         />
-        <Stat label="Production progress" value={`${meters[2].pct}%`} note={meters[2].detail} onClick={() => goTo('schedule')} />
-        <Stat label="Wastage" value={`${wastagePct}%`} note={formatINR(cost.wastageCost)} onClick={() => goTo('wastage')} />
-        <Stat
+        <Figure label="Production progress" value={`${meters[2].pct}%`} note={meters[2].detail} onClick={() => goTo('schedule')} />
+        <Figure label="Wastage" value={`${wastagePct}%`} note={formatINR(cost.wastageCost)} onClick={() => goTo('wastage')} />
+        <Figure
           label="Expected completion"
-          value={summary ? formatDateDDMMMYYYY(summary.completionDate) : '-'}
-          tone={late ? 'text-rose-700' : 'text-slate-900'}
-          note={`Required by ${formatDateDDMMMYYYY(order.expectedDeliveryDate)}`}
+          value={deliveredOn ? formatDateDDMMMYYYY(deliveredOn) : summary ? formatDateDDMMMYYYY(summary.completionDate) : '-'}
+          tone={late ? 'text-rose-700' : undefined}
+          note={<>{deliveredOn ? 'Delivered, needed' : late ? 'Late: needed' : 'Needed'} by <span className="whitespace-nowrap">{formatDateDDMMMYYYY(order.expectedDeliveryDate)}</span></>}
           onClick={() => goTo('schedule')}
         />
       </section>
 
-      <Card>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-4">
-          {meters.map((m, i) => <Meter key={m.label} label={m.label} pct={m.pct} detail={m.detail} onClick={() => goTo(METER_TABS[i])} />)}
-        </div>
-      </Card>
-
-      <div className="overflow-x-auto pb-1">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg min-w-max" role="tablist" aria-label="Order sections">
-          {TABS.map(([id, label]) => (
-            <button
-              key={id}
-              ref={tab === id ? activeTabRef : undefined}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => goTo(id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer ${tab === id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+      <div ref={sections} className="space-y-2 pt-1">
+        <GroupedTabs label="Parts of the order" groups={GROUPS} value={tab} onChange={openTab} />
       </div>
 
       <div key={tab} className="space-y-5">{content[tab]()}</div>

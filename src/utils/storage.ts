@@ -63,6 +63,8 @@ function trySet(store: KeyValueStore, key: string, value: string): boolean {
   }
 }
 
+export const STORAGE_FULL = 'Not saved: browser storage is full. Export a backup (menu, Backup & data), then remove large attachments.';
+
 export type SaveResult = { ok: true; revision: string } | { ok: false; error: string };
 
 export function saveState(store: KeyValueStore, state: ErpPersistentState): SaveResult {
@@ -72,10 +74,7 @@ export function saveState(store: KeyValueStore, state: ErpPersistentState): Save
     store.setItem(REVISION_KEY, revision);
     return { ok: true, revision };
   } catch {
-    return {
-      ok: false,
-      error: 'Not saved: browser storage is full. Export a backup from the dashboard, then remove large attachments.',
-    };
+    return { ok: false, error: STORAGE_FULL };
   }
 }
 

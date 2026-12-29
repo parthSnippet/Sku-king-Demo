@@ -1,4 +1,5 @@
 import {
+  AuditLogEntry,
   CustomerOrder,
   ErpPersistentState,
   ItemMaster,
@@ -45,6 +46,9 @@ export function orderLines(order: CustomerOrder): OrderLineItem[] {
     },
   ];
 }
+
+/** The log is kept newest first, except that the example records were added below the first real ones. */
+export const newestFirst = (rows: AuditLogEntry[]) => [...rows].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
 /** What the customer has to pay: the ordered value less units they agreed not to take, discount and returns. */
 export function netOrderValue(order: CustomerOrder): number {
@@ -136,7 +140,11 @@ export function getProductProgress(
     rejectedQty += q.rejectedQty;
     reworkSent += q.reworkQty;
   }
-  const producedQty = Math.max(lotDelivered + (order.inspectedOutsideLots?.[code] || 0), inspectedQty);
+  // The old app inspected units without a finished lot. Those scrapped on the line are rejected in the
+  // inspection already, so they are not counted twice. Data upgraded earlier does not say how many they were.
+  const outsideLots = order.inspectedOutsideLots?.[code] || 0;
+  const producedQty = Math.max(lotDelivered + outsideLots, inspectedQty);
+  processRejectedQty = Math.max(0, processRejectedQty - (order.inspectedLineScrap?.[code] ?? Math.min(outsideLots, rejectedQty)));
 
   const packedQty = state.packagingRecords
     .filter((p) => p.orderId === order.orderId && p.itemCode === code)
@@ -305,18 +313,22 @@ export interface MaterialPosition extends MaterialFlow {
   costVariance: number;
 }
 
-/** Quantities requested or ordered for this order and not received yet. */
-export function getOnOrderQty(state: ErpPersistentState, orderId: string, itemCode: string): number {
+/** Quantities requested or ordered and not received yet: for an order, or without one for the general stock. */
+export function getOnOrderQty(state: ErpPersistentState, orderId: string | undefined, itemCode: string): number {
   const prs = state.purchaseRequisitions
-    .filter((p) => p.orderId === orderId && p.itemCode === itemCode && p.status === 'Open')
+    .filter((p) => (p.orderId || undefined) === orderId && p.itemCode === itemCode && p.status === 'Open')
     .reduce((s, p) => s + p.requestedQty, 0);
   const pos = state.purchaseOrders
-    .filter((p) => p.orderId === orderId && p.status !== 'Cancelled' && p.status !== 'Received')
+    .filter((p) => (p.orderId || undefined) === orderId && p.status !== 'Cancelled' && p.status !== 'Received')
     .flatMap((p) => p.items)
     .filter((l) => l.itemCode === itemCode)
     .reduce((s, l) => s + Math.max(0, l.orderedQty - l.receivedQty), 0);
   return Number((prs + pos).toFixed(3));
 }
+
+/** Stays below its minimum even when the general stock on the way has arrived. Goods bought for an order are kept for that order. */
+export const needsRefill = (state: ErpPersistentState, i: ItemMaster) =>
+  isLowStock(i) && availableStock(i) + getOnOrderQty(state, undefined, i.code) < i.minStock;
 
 export function getMaterialPositions(state: ErpPersistentState, order: CustomerOrder): MaterialPosition[] {
   const est = getOrderEstimate(state, order.orderId);

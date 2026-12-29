@@ -20,6 +20,7 @@ import {
   ActionOutcome,
   Actor,
   attempt,
+  figure,
   audit,
   fail,
   findItem,
@@ -134,8 +135,8 @@ export function recordQualityInspection(
     const available = source === 'Rework' ? p.reworkPendingQty : p.awaitingQcQty;
     if (inspected > available + 0.0005) {
       fail(source === 'Rework'
-        ? `Only ${available} ${item.uom} is waiting for re-inspection after rework.`
-        : `Only ${available} ${item.uom} is finished and waiting for inspection.`);
+        ? `Only ${figure(available)} ${item.uom} is waiting for re-inspection after rework.`
+        : `Only ${figure(available)} ${item.uom} is finished and waiting for inspection.`);
     }
     const inspector = requireText(input.inspector, 'Inspector');
     if (rejected + rework > 0 && !input.defectCategory.trim()) fail('Enter the defect for the rejected or rework quantity.');
@@ -172,7 +173,7 @@ export function recordQualityInspection(
     next = audit(next, actor, 'QC_INSPECTION', 'QualityInspection', id, `${accepted} accepted, ${rejected} rejected, ${rework} rework on ${order.orderId} (${input.status}).`);
     return {
       state: next, id, warn: !post && accepted > 0,
-      message: post ? `${id}: ${accepted} units added to finished goods.` : accepted > 0 ? `${id}: ${accepted} units are on hold until they are released.` : `${id} saved. Nothing was added to finished goods.`,
+      message: post ? `Inspection ${id} saved: ${figure(accepted)} ${item.uom} added to finished goods.` : accepted > 0 ? `Inspection ${id} saved: ${figure(accepted)} ${item.uom} are on hold until they are released.` : `${id} saved. Nothing was added to finished goods.`,
     };
   });
 }
@@ -205,7 +206,7 @@ export function decideHeldBatch(
     next = refreshOrder(next, order.orderId, actor, `${qcId} ${release ? 'released' : 'rejected'}: ${remarks}`);
     return {
       state: audit(next, actor, release ? 'QC_RELEASE' : 'QC_REJECT', 'QualityInspection', qcId, remarks),
-      message: release ? `${qcId} released: ${qc.acceptedQty} units added to finished goods.` : `${qcId} rejected.`,
+      message: release ? `${qcId} released: ${figure(qc.acceptedQty)} units added to finished goods.` : `${qcId} rejected.`,
     };
   });
 }
@@ -231,7 +232,7 @@ export function recordPackaging(state: ErpPersistentState, input: RecordPackagin
     const p = progressOf(state, order, item.code);
     const qty = requireQty(input.packedQty, item.uom, 'Packed quantity');
     const open = roundByUom(p.acceptedQty - p.packedQty, item.uom);
-    if (qty > open + 0.0005) fail(`Only ${open} ${item.uom} is approved by quality control and not packed yet.`);
+    if (qty > open + 0.0005) fail(`Only ${figure(open)} ${item.uom} is approved by quality control and not packed yet.`);
     const labour = round2(requireNonNegative(input.packagingLabourCost, 'Packing labour cost'));
     const seq = (state.counters.packSeq || 0) + 1;
     const id = yearlyId('PKG', seq);
@@ -254,7 +255,7 @@ export function recordPackaging(state: ErpPersistentState, input: RecordPackagin
       packagingLabourCost: labour, totalPackagingCost: round2(materialCost + labour), responsibleEmployee: input.responsibleEmployee.trim() || actor.name, remarks: input.remarks.trim(),
     };
     next = refreshOrder({ ...next, packagingRecords: [rec, ...next.packagingRecords] }, order.orderId, actor, `Packed ${qty} on ${id}.`);
-    return { state: audit(next, actor, 'PACKAGING', 'PackagingRecord', id, `Packed ${qty} ${item.uom} for ${order.orderId}.`), id, message: `${id}: packed ${qty} ${item.uom}.` };
+    return { state: audit(next, actor, 'PACKAGING', 'PackagingRecord', id, `Packed ${qty} ${item.uom} for ${order.orderId}.`), id, message: `Packed ${figure(qty)} ${item.uom} (${id}).` };
   });
 }
 
@@ -280,7 +281,7 @@ export function recordDispatch(state: ErpPersistentState, input: RecordDispatchI
     const p = progressOf(state, order, item.code);
     const qty = requireQty(input.quantity, item.uom, 'Dispatch quantity');
     const ready = roundByUom(p.packedQty - p.dispatchedQty, item.uom);
-    if (qty > ready + 0.0005) fail(`Only ${ready} ${item.uom} is packed and ready to dispatch.`);
+    if (qty > ready + 0.0005) fail(`Only ${figure(ready)} ${item.uom} is packed and ready to dispatch.`);
     const transport = requireText(input.transportCompany, 'Transporter');
     const vehicle = requireText(input.vehicleNumber, 'Vehicle number');
     const seq = (state.counters.dispSeq || 0) + 1;
@@ -297,7 +298,7 @@ export function recordDispatch(state: ErpPersistentState, input: RecordDispatchI
       invoiceNo: input.invoiceNo.trim(), trackingNo: input.trackingNo.trim(), status: 'Dispatched', deliveries: [], deliveredQty: 0, dispatchedBy: actor.name, remarks: input.remarks.trim(),
     };
     next = refreshOrder({ ...next, dispatchRecords: [rec, ...next.dispatchRecords] }, order.orderId, actor, `Dispatched ${qty} on ${id}.`);
-    return { state: audit(next, actor, 'DISPATCH', 'DispatchRecord', id, `${qty} ${item.uom} of ${item.code} for ${order.orderId}.`), id, message: `${id}: ${qty} ${item.uom} dispatched.` };
+    return { state: audit(next, actor, 'DISPATCH', 'DispatchRecord', id, `${qty} ${item.uom} of ${item.code} for ${order.orderId}.`), id, message: `Dispatched ${figure(qty)} ${item.uom} (${id}).` };
   });
 }
 
@@ -316,7 +317,7 @@ export function confirmDelivery(
     const item = findItem(state, d.itemCode);
     const qty = requireQty(deliveredQty, item.uom, 'Delivered quantity');
     const open = roundByUom(d.quantity - d.deliveredQty, item.uom);
-    if (qty > open + 0.0005) fail(`Only ${open} ${item.uom} of ${dispatchId} is still in transit.`);
+    if (qty > open + 0.0005) fail(`Only ${figure(open)} ${item.uom} of ${dispatchId} is still in transit.`);
     const by = requireText(acknowledgement, 'Received by');
     const pod = requireText(podRef, 'Proof of delivery reference');
     const total = roundByUom(d.deliveredQty + qty, item.uom);
@@ -337,7 +338,7 @@ export function confirmDelivery(
       ),
     };
     next = refreshOrder(next, d.orderId, actor, `Delivered ${qty} from ${dispatchId}.`);
-    return { state: audit(next, actor, 'DELIVERY_CONFIRMED', 'DispatchRecord', dispatchId, `${qty} delivered, ${total} of ${d.quantity} in total. POD ${pod}.`), message: `${dispatchId}: ${qty} ${item.uom} delivered.` };
+    return { state: audit(next, actor, 'DELIVERY_CONFIRMED', 'DispatchRecord', dispatchId, `${qty} delivered, ${total} of ${d.quantity} in total. POD ${pod}.`), message: `Delivered ${figure(qty)} ${item.uom} (${dispatchId}).` };
   });
 }
 

@@ -61,6 +61,7 @@ const UPGRADE_ACTOR: Actor = { name: 'Data upgrade', role: 'Super Admin' };
 function linkInspectionsToLots(state: ErpPersistentState): ErpPersistentState {
   let next = state;
   const outside: Record<string, Record<string, number>> = {};
+  const lineScrap: Record<string, Record<string, number>> = {};
   for (const order of state.customerOrders) {
     const woNumbers = new Set(getOrderWorkOrders(state, order).filter((w) => w.status !== 'Cancelled').map((w) => w.woNumber));
     for (const { productCode } of orderLines(order)) {
@@ -69,7 +70,8 @@ function linkInspectionsToLots(state: ErpPersistentState): ErpPersistentState {
         .reduce((s, q) => s + q.inspectedQty, 0);
       const lots = () => next.jobLots.filter((l) => l.itemCode === productCode && woNumbers.has(l.woNo));
       const finished = () => lots().reduce((s, l) => s + l.deliveredQty, 0);
-      let open = inspected - finished() - lots().reduce((s, l) => s + l.scrapQty, 0);
+      const scrapped = lots().reduce((s, l) => s + l.scrapQty, 0);
+      let open = inspected - finished() - scrapped;
       for (const lot of lots().sort((a, b) => b.currentOpSeq - a.currentOpSeq)) {
         const qty = Math.min(open, getLotNodeActiveQty(lot, next.jobLots));
         if (!(qty > 0)) continue;
@@ -87,12 +89,17 @@ function linkInspectionsToLots(state: ErpPersistentState): ErpPersistentState {
         open -= qty;
       }
       const rest = inspected - finished();
-      if (rest > 0) outside[order.orderId] = { ...outside[order.orderId], [productCode]: rest };
+      if (rest > 0) {
+        outside[order.orderId] = { ...outside[order.orderId], [productCode]: rest };
+        lineScrap[order.orderId] = { ...lineScrap[order.orderId], [productCode]: Math.min(rest, scrapped) };
+      }
     }
   }
   return {
     ...next,
-    customerOrders: state.customerOrders.map((o) => (outside[o.orderId] && !o.inspectedOutsideLots ? { ...o, inspectedOutsideLots: outside[o.orderId] } : o)),
+    customerOrders: state.customerOrders.map((o) =>
+      outside[o.orderId] && !o.inspectedOutsideLots ? { ...o, inspectedOutsideLots: outside[o.orderId], inspectedLineScrap: lineScrap[o.orderId] } : o
+    ),
   };
 }
 

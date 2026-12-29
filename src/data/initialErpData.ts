@@ -1255,6 +1255,19 @@ export function formatNum(num: number): string {
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/** "GOODS_RECEIPT" or "PurchaseOrder" as "Goods receipt" and "Purchase order". */
+export function plainWords(code: string): string {
+  const words = code.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase();
+  const text = words.charAt(0).toUpperCase() + words.slice(1);
+  return text.replace(/\b(po|pr|qc|bom|grn|wo)\b/gi, (w) => w.toUpperCase());
+}
+
+/** "2026-12-29 08:00" as "29-Dec-2026, 08:00". */
+export function formatDateTime(stamp: string | undefined): string {
+  const time = stamp?.match(/^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/)?.[1];
+  return time ? `${formatDateDDMMMYYYY(stamp)}, ${time}` : formatDateDDMMMYYYY(stamp);
+}
+
 export function formatDateDDMMMYYYY(isoOrDate: string | undefined): string {
   if (!isoOrDate) return '—';
   const match = isoOrDate.match(/^(\d{4})-(\d{2})-(\d{2})/);

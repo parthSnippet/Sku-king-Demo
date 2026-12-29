@@ -4,8 +4,9 @@ import { useErp } from '../context/ErpContext';
 import { formatINR } from '../data/initialErpData';
 import { Customer, OrderDocument } from '../types/erp';
 import { TODAY_ISO } from '../utils/today';
-import { ActionForm, Badge, Btn, Card, DataTable, Modal, ReasonButton } from './ui';
+import { ActionForm, Badge, Btn, Card, DataTable, inputClass, Modal, ReasonButton } from './ui';
 import { AttachmentPicker, DocumentLink } from './Attachments';
+import { netOrderValue } from '../utils/orderProgress';
 
 export function CustomersPanel() {
   const { state, createCustomer, deleteCustomer, openOrderDetails, can } = useErp();
@@ -29,13 +30,14 @@ export function CustomersPanel() {
     <Card
       title={`Customers (${state.customers.length})`}
       action={
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-1 basis-72 sm:max-w-md flex-wrap gap-2">
           <input
+            type="search"
             aria-label="Search customers"
-            placeholder="Search name, phone, GST..."
+            placeholder="Search name, phone or GST"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+            className={`${inputClass} flex-1 basis-52`}
           />
           {canEdit && (
             <Btn tone="primary" onClick={() => open('new')}>
@@ -51,20 +53,19 @@ export function CustomersPanel() {
         empty="No customer found."
         onRowClick={(c) => setViewing(c.id)}
         columns={[
-          { label: 'ID', render: (c) => <span className="font-mono">{c.id}</span> },
-          { label: 'Company', render: (c) => <strong>{c.name}</strong> },
-          { label: 'Contact', render: (c) => <>{c.contactPerson}<br /><span className="text-slate-500">{c.phone} {c.email}</span></> },
-          { label: 'GST', render: (c) => <span className="font-mono">{c.gstNo || '-'}</span> },
+          { label: 'Company', render: (c) => <><strong>{c.name}</strong><span className="block text-slate-600 font-normal">{c.id}</span></> },
+          { label: 'Contact', render: (c) => <span>{c.contactPerson}<span className="block text-slate-600">{c.phone} {c.email}</span></span> },
+          { label: 'GST number', render: (c) => c.gstNo || '-' },
           { label: 'Type', render: (c) => c.customerType || '-' },
-          { label: 'Terms', render: (c) => c.paymentTerms || '-' },
+          { label: 'Payment terms', render: (c) => c.paymentTerms || '-' },
           { label: 'Status', render: (c) => <Badge>{c.status || 'Active'}</Badge> },
           { label: 'Orders', num: true, render: (c) => ordersOf(c.id).length },
-          { label: 'Order value', num: true, render: (c) => formatINR(ordersOf(c.id).filter((o) => o.status !== 'Cancelled').reduce((s, o) => s + o.orderValue, 0)) },
+          { label: 'Order value', num: true, render: (c) => formatINR(ordersOf(c.id).filter((o) => o.status !== 'Cancelled').reduce((s, o) => s + netOrderValue(o), 0)) },
           {
             label: '',
             render: (c) =>
               canEdit && (
-                <span className="flex gap-1.5" onClick={(e) => e.stopPropagation()}>
+                <span className="flex gap-1.5 sm:justify-end" onClick={(e) => e.stopPropagation()}>
                   <Btn onClick={() => open(c)}>Edit</Btn>
                   <ReasonButton label="Delete" tone="danger" title={`Delete ${c.name}`} onConfirm={(r) => deleteCustomer(c.id, r)} />
                 </span>
@@ -82,7 +83,7 @@ export function CustomersPanel() {
               ['Billing address', viewed.billingAddress || viewed.address], ['Shipping address', viewed.shippingAddress || viewed.address], ['Notes', viewed.notes],
             ].map(([k, v]) => (
               <div key={k}>
-                <dt className="text-slate-500">{k}</dt>
+                <dt className="text-slate-600">{k}</dt>
                 <dd className="font-semibold text-slate-900 break-words">{v || '-'}</dd>
               </div>
             ))}
@@ -96,10 +97,10 @@ export function CustomersPanel() {
             empty="No orders from this customer yet."
             onRowClick={(o) => openOrderDetails(o.orderId)}
             columns={[
-              { label: 'Order', render: (o) => <span className="font-mono font-semibold text-blue-800">{o.orderId}</span> },
+              { label: 'Order', render: (o) => <strong className="text-blue-800">{o.orderId}</strong> },
               { label: 'Product', render: (o) => o.productName },
               { label: 'Status', render: (o) => <Badge>{o.status}</Badge> },
-              { label: 'Value', num: true, render: (o) => formatINR(o.orderValue) },
+              { label: 'Value', num: true, render: (o) => formatINR(netOrderValue(o)) },
             ]}
           />
         </Modal>

@@ -1,12 +1,13 @@
-import { useMemo } from 'react';
+import React, { useMemo } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { formatDateDDMMMYYYY, formatINR, formatNum, formatQty, formatSignedINR } from '../data/initialErpData';
+import { formatDateDDMMMYYYY, formatDateTime, formatINR, formatNum, formatQty, formatSignedINR } from '../data/initialErpData';
 import { ErpPersistentState, ErpTab, OrderStatus } from '../types/erp';
-import { calculateOrderCostBreakdown, getOrderStatusStyle, ORDER_STATUSES } from '../utils/costingEngine';
+import { calculateOrderCostBreakdown, getOrderStatusStyle } from '../utils/costingEngine';
 import { computeEstimateSummary } from '../utils/estimationEngine';
-import { getMaterialPositions, getOrderEstimate, getOrderProgress, getOrderWorkOrders, isLowStock, newestTransactions, round2 } from '../utils/orderProgress';
+import { getMaterialPositions, getOrderEstimate, getOrderProgress, getOrderWorkOrders, isLowStock, netOrderValue, newestTransactions, round2 } from '../utils/orderProgress';
 import { TODAY_ISO } from '../utils/today';
-import { BarList, Btn, Card, DataTable, Meter, Stat } from './ui';
+import { BarList, Btn, Card, DataTable, Meter } from './ui';
 
 const ESTIMATING: OrderStatus[] = ['New Order', 'Under Estimation', 'Estimation Completed', 'Rejected'];
 const RUNNING: OrderStatus[] = ['Production In Progress', 'Quality Inspection'];
@@ -51,11 +52,8 @@ function buildFigures(state: ErpPersistentState) {
       consumption.set(m.itemCode, c);
     }
   }
-  for (const u of state.materialUsageLogs) {
-    if (u.wastageQty !== 0) wastage.set(u.reason || 'Other', (wastage.get(u.reason || 'Other') || 0) + u.wastageQty * u.unitRate);
-  }
   for (const w of state.wastageLogs) {
-    if (!w.usageId) wastage.set(w.category || 'Other', (wastage.get(w.category || 'Other') || 0) + w.wastageQty * w.ratePerUnit);
+    if (w.fy === state.selectedFy) wastage.set(w.category || 'Other', (wastage.get(w.category || 'Other') || 0) + w.wastageQty * w.ratePerUnit);
   }
 
   return {
@@ -76,15 +74,49 @@ function buildFigures(state: ErpPersistentState) {
   };
 }
 
-export function ExecutiveDashboard() {
-  const { state, setActiveTab, canOpen, openOrderDetails, openOrderList, openEstimate, openMesForWorkOrder } = useErp();
+interface Figure {
+  label: string;
+  value: React.ReactNode;
+  note?: string;
+  tone?: string;
+  onClick?: () => void;
+}
+
+function Figures({ title, rows }: { title: string; rows: Figure[] }) {
+  return (
+    <Card title={title}>
+      <ul className="-mx-2 divide-y divide-slate-100">
+        {rows.map((r) => {
+          const inner = (
+            <>
+              <span className="min-w-0 flex-1">
+                <span className="block text-slate-700">{r.label}</span>
+                {r.note && <span className="block text-xs text-slate-600">{r.note}</span>}
+              </span>
+              <span className={`font-bold tabular-nums ${r.tone || 'text-slate-900'}`}>{r.value}</span>
+              {r.onClick && <ChevronRight className="w-4 h-4 shrink-0 text-slate-600" />}
+            </>
+          );
+          const cls = 'w-full flex items-center gap-2 px-2 py-2 text-left text-sm rounded-md';
+          return <li key={r.label}>{r.onClick ? <button type="button" onClick={r.onClick} className={`${cls} hover:bg-blue-50/60 cursor-pointer`}>{inner}</button> : <span className={cls}>{inner}</span>}</li>;
+        })}
+      </ul>
+    </Card>
+  );
+}
+
+export type DashboardPart = 'today' | 'orders' | 'production' | 'money';
+
+/** The figures and lists of the dashboard, one part at a time. */
+export function ExecutiveDashboard({ part }: { part: DashboardPart }) {
+  const { state, show, canOpen, openOrderDetails, openOrderList, openEstimate, openMesForWorkOrder } = useErp();
   // A card is a link only for roles that may open the page behind it.
-  const go = (tab: ErpTab) => (canOpen(tab) ? () => setActiveTab(tab) : undefined);
+  const go = (tab: ErpTab, section?: string) => (canOpen(tab) ? () => show({ tab, section }) : undefined);
   const f = useMemo(() => buildFigures(state), [state]);
   const cancelled = state.customerOrders.length - f.orders.length;
   const count = (list: OrderStatus[]) => f.orders.filter((x) => list.includes(x.order.status)).length;
   const pendingDelivery: OrderStatus[] = ['Ready for Dispatch', 'Dispatched', 'Packaging'];
-  const badge = (status: OrderStatus) => <span className={`inline-block border text-[11px] font-semibold px-2 py-0.5 rounded-md whitespace-nowrap ${getOrderStatusStyle(status)}`}>{status}</span>;
+  const badge = (status: OrderStatus) => <span className={`inline-block border text-xs font-semibold px-2 py-0.5 rounded-md whitespace-nowrap ${getOrderStatusStyle(status)}`}>{status}</span>;
   const id = (orderId: string) => <strong className="font-mono text-blue-800 whitespace-nowrap">{orderId}</strong>;
 
   const schedule = f.active
@@ -97,49 +129,57 @@ export function ExecutiveDashboard() {
   const pendingApproval = f.orders.filter((x) => x.order.status === 'Awaiting Approval');
   const held = state.qualityInspections.filter((q) => q.status === 'On Hold' && !q.reversed);
   const approvals = [
-    ...pendingApproval.map((x) => ({ key: x.order.orderId, what: `Cost estimate, ${formatINR(x.cost.estimatedTotalCost)}`, orderId: x.order.orderId, open: () => (canOpen('estimation') ? openEstimate(x.order.orderId) : openOrderDetails(x.order.orderId, 'estimation')) })),
+    ...pendingApproval.map((x) => ({ key: x.order.orderId, what: `Cost estimate, ${formatINR(x.cost.estimatedTotalCost)}`, orderId: x.order.orderId, open: () => (canOpen('estimation') ? openEstimate(x.order.orderId, 'approval') : openOrderDetails(x.order.orderId, 'estimation')) })),
     ...held.map((q) => ({ key: q.id, what: `Quality batch on hold, ${q.acceptedQty} units`, orderId: q.orderId, open: () => openOrderDetails(q.orderId, 'quality') })),
-    ...(canOpen('products') ? state.boms : []).filter((b) => b.status === 'Draft').map((b) => ({ key: b.bomCode, what: `BOM ${b.bomCode} ${b.version}`, orderId: '', open: () => setActiveTab('products') })),
+    ...(canOpen('products') ? state.boms : []).filter((b) => b.status === 'Draft').map((b) => ({ key: b.bomCode, what: `Material list ${b.bomCode} ${b.version}`, orderId: '', open: () => show({ tab: 'products', id: b.parentItemCode, section: 'versions' }) })),
   ];
   const deliveries = f.active.filter((x) => x.progress.deliveredQty < x.progress.targetQty).sort((a, b) => a.order.expectedDeliveryDate.localeCompare(b.order.expectedDeliveryDate)).slice(0, 8);
 
-  return (
-    <div className="space-y-6">
-      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        <Stat label="Customer orders" value={state.customerOrders.length} note={cancelled > 0 ? `${cancelled} cancelled` : undefined} onClick={() => openOrderList()} />
-        <Stat label="New orders" value={count(['New Order'])} onClick={() => openOrderList(['New Order'])} />
-        <Stat label="Awaiting cost estimation" value={count(ESTIMATING)} onClick={() => openOrderList(ESTIMATING)} />
-        <Stat label="Awaiting approval" value={pendingApproval.length} onClick={() => openOrderList(['Awaiting Approval'])} />
-        <Stat label="Approved production plans" value={count(PLANNED)} onClick={() => openOrderList(PLANNED)} />
-        <Stat label="Active production" value={count(RUNNING)} onClick={() => openOrderList(RUNNING)} />
-        <Stat label="Completed production" value={count(PRODUCED)} onClick={() => openOrderList(PRODUCED)} />
-        <Stat label="Pending deliveries" value={count(pendingDelivery)} onClick={() => openOrderList(pendingDelivery)} />
-        <Stat label="Raw material stock" value={formatINR(f.stockValue)} onClick={go('materials')} />
-        <Stat label="Low stock materials" value={f.lowStock.length} tone={f.lowStock.length ? 'text-amber-700' : 'text-slate-900'} note={f.lowStock.slice(0, 2).map((i) => i.name).join(', ')} onClick={go('materials')} />
-        <Stat label="Estimated production cost" value={formatINR(f.estimatedCost)} onClick={go('estimation')} />
-        <Stat label="Actual production cost" value={formatINR(f.actualCost)} onClick={go('reports')} />
-        <Stat label="Expected revenue" value={formatINR(f.expectedRevenue)} onClick={() => openOrderList()} />
-        <Stat label="Actual revenue" value={formatINR(f.actualRevenue)} note="Dispatched goods" onClick={go('reports')} />
-        <Stat label="Expected profit" value={formatINR(f.expectedProfit)} tone={f.expectedProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'} onClick={go('reports')} />
-        <Stat label="Actual profit" value={formatINR(f.actualProfit)} tone={f.actualProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'} note="Dispatched goods" onClick={go('reports')} />
-        <Stat label="Material wastage" value={formatINR(f.wastageCost)} onClick={go('materials')} />
-        <Stat label="Production efficiency" value={f.efficiency === null ? '-' : `${f.efficiency}%`} note={f.efficiency === null ? 'No hours recorded on planned orders' : 'Planned hours / actual hours'} onClick={go('machines-costing')} />
-      </section>
+  const gain = (n: number) => (n >= 0 ? 'text-emerald-700' : 'text-rose-700');
 
-      <Card title="Production pipeline" note="Orders in each stage. Select a stage to see its orders.">
-        <div className="flex flex-wrap gap-2">
-          {ORDER_STATUSES.map((s) => {
-            const n = state.customerOrders.filter((o) => o.status === s).length;
-            return (
-              <button key={s} type="button" onClick={() => openOrderList([s])} className={`rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${n > 0 ? getOrderStatusStyle(s) : 'border-slate-200 text-slate-500 bg-white'}`}>
-                {s} <span className="font-mono ml-1">{n}</span>
-              </button>
-            );
-          })}
-        </div>
-      </Card>
+  if (part === 'today') {
+    return (
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+        <Figures
+          title="Orders"
+          rows={[
+            { label: 'Customer orders', value: state.customerOrders.length, note: cancelled > 0 ? `${cancelled} cancelled` : undefined, onClick: () => openOrderList() },
+            { label: 'New orders', value: count(['New Order']), onClick: () => openOrderList(['New Order']) },
+            { label: 'Awaiting cost estimation', value: count(ESTIMATING), onClick: () => openOrderList(ESTIMATING) },
+            { label: 'Awaiting approval', value: pendingApproval.length, onClick: () => openOrderList(['Awaiting Approval']) },
+            { label: 'Approved production plans', value: count(PLANNED), onClick: () => openOrderList(PLANNED) },
+            { label: 'Active production', value: count(RUNNING), onClick: () => openOrderList(RUNNING) },
+            { label: 'Completed production', value: count(PRODUCED), onClick: () => openOrderList(PRODUCED) },
+            { label: 'Pending deliveries', value: count(pendingDelivery), onClick: () => openOrderList(pendingDelivery) },
+          ]}
+        />
+        <Figures
+          title="Money"
+          rows={[
+            { label: 'Expected revenue', value: formatINR(f.expectedRevenue), onClick: () => openOrderList() },
+            { label: 'Actual revenue', value: formatINR(f.actualRevenue), note: 'Goods already dispatched', onClick: go('reports') },
+            { label: 'Estimated production cost', value: formatINR(f.estimatedCost), onClick: go('estimation') },
+            { label: 'Actual production cost', value: formatINR(f.actualCost), onClick: go('reports') },
+            { label: 'Expected profit', value: formatSignedINR(f.expectedProfit), tone: gain(f.expectedProfit), onClick: go('reports') },
+            { label: 'Actual profit', value: formatSignedINR(f.actualProfit), tone: gain(f.actualProfit), note: 'Goods already dispatched', onClick: go('reports') },
+          ]}
+        />
+        <Figures
+          title="Stock and production"
+          rows={[
+            { label: 'Raw material stock', value: formatINR(f.stockValue), onClick: go('materials') },
+            { label: 'Low stock materials', value: f.lowStock.length, tone: f.lowStock.length ? 'text-amber-800' : undefined, note: f.lowStock.slice(0, 2).map((i) => i.name).join(', ') || undefined, onClick: go('materials') },
+            { label: 'Material wastage', value: formatINR(f.wastageCost), note: 'In the customer orders', onClick: go('materials', 'wastage') },
+            { label: 'Production efficiency', value: f.efficiency === null ? '-' : `${f.efficiency}%`, note: f.efficiency === null ? 'No hours recorded on planned orders' : f.efficiency > 200 ? 'Far above the plan. Are all working hours entered?' : 'Planned hours against actual hours', onClick: go('machines-costing') },
+          ]}
+        />
+      </div>
+    );
+  }
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+  if (part === 'orders') {
+    return (
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
         <Card title="Recent customer orders" action={<Btn onClick={() => openOrderList()}>All orders</Btn>}>
           <DataTable
             rows={state.customerOrders.slice().sort((a, b) => b.orderId.localeCompare(a.orderId)).slice(0, 6)}
@@ -147,10 +187,23 @@ export function ExecutiveDashboard() {
             empty="No orders yet."
             onRowClick={(o) => openOrderDetails(o.orderId)}
             columns={[
-              { label: 'Order', render: (o) => id(o.orderId) },
-              { label: 'Customer', render: (o) => o.customerName },
+              { label: 'Order', render: (o) => <>{id(o.orderId)}<span className="block text-slate-600">{o.customerName}</span></> },
               { label: 'Status', render: (o) => badge(o.status) },
-              { label: 'Value', num: true, render: (o) => formatINR(o.orderValue) },
+              { label: 'Value', num: true, render: (o) => formatINR(netOrderValue(o)) },
+            ]}
+          />
+        </Card>
+        <Card title="Upcoming deliveries">
+          <DataTable
+            rows={deliveries}
+            rowKey={(x) => x.order.orderId}
+            empty="No delivery is pending."
+            onRowClick={(x) => openOrderDetails(x.order.orderId, 'dispatch')}
+            columns={[
+              { label: 'Due', render: (x) => <span className={`whitespace-nowrap ${x.order.expectedDeliveryDate < TODAY_ISO ? 'text-rose-700 font-bold' : ''}`}>{formatDateDDMMMYYYY(x.order.expectedDeliveryDate)}</span> },
+              { label: 'Order', render: (x) => id(x.order.orderId) },
+              { label: 'Customer', render: (x) => x.order.customerName },
+              { label: 'Still to deliver', num: true, render: (x) => formatQty(round2(x.progress.targetQty - x.progress.deliveredQty), x.order.uom) },
             ]}
           />
         </Card>
@@ -166,56 +219,6 @@ export function ExecutiveDashboard() {
             ]}
           />
         </Card>
-        <Card title="Upcoming production schedule">
-          <DataTable
-            rows={schedule}
-            rowKey={(t, i) => `${t.order.orderId}-${t.opSeq}-${i}`}
-            empty="No operation is planned from today on."
-            onRowClick={(t) => openOrderDetails(t.order.orderId, 'schedule')}
-            columns={[
-              { label: 'Start', render: (t) => <span className="whitespace-nowrap">{t.start.replace('T', ' ')}</span> },
-              { label: 'Operation', render: (t) => <strong>{t.opName}</strong> },
-              { label: 'Machine', render: (t) => state.machines.find((m) => m.id === t.machineId)?.name || 'Manual' },
-              { label: 'Order', render: (t) => <>{id(t.order.orderId)}{!t.approved && <span className="block text-[11px] text-amber-700">not approved</span>}</> },
-            ]}
-          />
-        </Card>
-        <Card title="Material shortage alerts">
-          <DataTable
-            rows={shortages}
-            rowKey={(m) => `${m.orderId}-${m.itemCode}`}
-            empty="All active orders are covered by stock."
-            onRowClick={(m) => openOrderDetails(m.orderId, 'purchase')}
-            columns={[
-              { label: 'Material', render: (m) => <strong>{m.itemName}</strong> },
-              { label: 'Order', render: (m) => id(m.orderId) },
-              { label: 'Short', num: true, render: (m) => <span className="text-rose-700 font-bold">{formatQty(m.shortageQty, m.uom)} {m.uom}</span> },
-              { label: 'On order', num: true, render: (m) => formatQty(m.onOrderQty, m.uom) },
-            ]}
-          />
-        </Card>
-        <Card title="Estimated and actual cost by order">
-          <BarList
-            rows={f.orders.filter((x) => x.cost.estimatedTotalCost > 0).slice(0, 8).map((x) => ({
-              key: x.order.orderId,
-              label: `${x.order.orderId} ${x.order.customerName}`,
-              bars: [
-                { name: 'Estimated', value: x.cost.estimatedTotalCost, color: 'bg-slate-400' },
-                { name: 'Actual', value: x.cost.totalActualOrderCost, color: 'bg-blue-700' },
-              ],
-            }))}
-            format={formatINR}
-            onClick={(k) => openOrderDetails(k, 'costs')}
-          />
-        </Card>
-        <Card title="Material consumption" note="Value of issued materials against the plan">
-          <BarList
-            rows={f.consumption.map((c) => ({ key: c.key, label: c.name, bars: [{ name: 'Planned', value: c.planned, color: 'bg-slate-400' }, { name: 'Used and wasted', value: c.used, color: 'bg-blue-700' }] }))}
-            format={formatINR}
-            onClick={go('materials')}
-            empty="No material is issued yet."
-          />
-        </Card>
         <Card title="Production progress">
           <div className="space-y-3">
             {f.orders.filter((x) => x.workOrders.length > 0).slice(0, 8).map((x) => (
@@ -227,57 +230,107 @@ export function ExecutiveDashboard() {
                 onClick={() => (['Delivered', 'Closed'].includes(x.order.status) || !canOpen('mes') ? openOrderDetails(x.order.orderId, 'schedule') : openMesForWorkOrder(x.workOrders[0].woNumber))}
               />
             ))}
-            {f.orders.every((x) => x.workOrders.length === 0) && <p className="text-xs text-slate-500">No order is in production yet.</p>}
+            {f.orders.every((x) => x.workOrders.length === 0) && <p className="text-xs text-slate-600">No order is in production yet.</p>}
           </div>
         </Card>
-        <Card title="Wastage by reason">
-          <BarList rows={f.wastage.map(([k, v]) => ({ key: k, label: k, bars: [{ name: 'Cost', value: v, color: 'bg-rose-600' }] }))} format={formatINR} onClick={go('materials')} empty="No wastage recorded yet." />
-        </Card>
-        <Card title="Profit by order">
+      </div>
+    );
+  }
+
+  if (part === 'production') {
+    return (
+      <div className="space-y-5">
+        <Card title="Upcoming production schedule" note="Planned operations from today on. A plan that is not approved can still change.">
           <DataTable
-            rows={f.orders.slice(0, 8)}
-            rowKey={(x) => x.order.orderId}
-            empty="No orders yet."
-            onRowClick={(x) => openOrderDetails(x.order.orderId, 'costs')}
+            rows={schedule}
+            rowKey={(t, i) => `${t.order.orderId}-${t.opSeq}-${i}`}
+            empty="No operation is planned from today on."
+            onRowClick={(t) => openOrderDetails(t.order.orderId, 'schedule')}
             columns={[
-              { label: 'Order', render: (x) => id(x.order.orderId) },
-              { label: 'Revenue', num: true, render: (x) => formatINR(x.cost.netOrderRevenue) },
-              { label: 'Expected profit', num: true, render: (x) => (x.plan ? formatSignedINR(x.plan.expectedProfit) : '-') },
-              { label: 'Actual profit', num: true, render: (x) => (x.cost.isRealised ? <span className={x.cost.netProfit >= 0 ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>{formatSignedINR(x.cost.netProfit)}</span> : 'Not dispatched') },
+              { label: 'Operation', render: (t) => <strong>{t.opName}</strong> },
+              { label: 'Start', render: (t) => formatDateTime(t.start) },
+              { label: 'Machine', render: (t) => state.machines.find((m) => m.id === t.machineId)?.name || 'Manual' },
+              { label: 'Order', render: (t) => id(t.order.orderId) },
+              { label: 'Plan', render: (t) => (t.approved ? 'Approved' : <span className="text-amber-800">Not approved</span>) },
             ]}
           />
         </Card>
-        <Card title="Upcoming deliveries">
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+          <Card title="Material shortage alerts">
+            <DataTable
+              rows={shortages}
+              rowKey={(m) => `${m.orderId}-${m.itemCode}`}
+              empty="All active orders are covered by stock."
+              onRowClick={(m) => openOrderDetails(m.orderId, 'purchase')}
+              columns={[
+                { label: 'Material', render: (m) => <strong>{m.itemName}</strong> },
+                { label: 'Order', render: (m) => id(m.orderId) },
+                { label: 'Short', num: true, render: (m) => <span className="text-rose-700 font-bold">{formatQty(m.shortageQty, m.uom)} {m.uom}</span> },
+                { label: 'On order', num: true, render: (m) => formatQty(m.onOrderQty, m.uom) },
+              ]}
+            />
+          </Card>
+          <Card title="Wastage by reason" note={`All work orders of ${state.selectedFy}`}>
+            <BarList rows={f.wastage.map(([k, v]) => ({ key: k, label: k, bars: [{ name: 'Cost', value: v, color: 'bg-rose-600' }] }))} format={formatINR} onClick={go('materials', 'wastage')} empty={`No wastage was entered in ${state.selectedFy}.`} />
+          </Card>
+        </div>
+        <Card title="Material consumption" note="Value of issued materials against the plan">
+          <BarList
+            rows={f.consumption.map((c) => ({ key: c.key, label: c.name, bars: [{ name: 'Planned', value: c.planned, color: 'bg-slate-400' }, { name: 'Used and wasted', value: c.used, color: 'bg-blue-700' }] }))}
+            format={formatINR}
+            onClick={go('materials')}
+            empty="No material is issued yet."
+          />
+        </Card>
+        <Card title="Recent inventory transactions" action={canOpen('materials') ? <Btn onClick={go('materials', 'movements')}>Stock ledger</Btn> : undefined}>
           <DataTable
-            rows={deliveries}
-            rowKey={(x) => x.order.orderId}
-            empty="No delivery is pending."
-            onRowClick={(x) => openOrderDetails(x.order.orderId, 'dispatch')}
+            rows={newestTransactions(state).slice(0, 8)}
+            rowKey={(t) => t.id}
+            empty="No stock movement yet."
+            onRowClick={(t) => (t.orderId ? openOrderDetails(t.orderId, 'inventory') : show({ tab: 'materials', section: 'movements' }))}
             columns={[
-              { label: 'Due', render: (x) => <span className={x.order.expectedDeliveryDate < TODAY_ISO ? 'text-rose-700 font-bold' : ''}>{formatDateDDMMMYYYY(x.order.expectedDeliveryDate)}</span> },
-              { label: 'Order', render: (x) => id(x.order.orderId) },
-              { label: 'Customer', render: (x) => x.order.customerName },
-              { label: 'Still to deliver', num: true, render: (x) => formatQty(round2(x.progress.targetQty - x.progress.deliveredQty), x.order.uom) },
+              { label: 'When', render: (t) => <span className="whitespace-nowrap">{formatDateTime(t.timestamp)}</span> },
+              { label: 'Type', render: (t) => t.type },
+              { label: 'Item', render: (t) => state.items.find((i) => i.code === t.itemCode)?.name || t.itemCode },
+              { label: 'Stock change', num: true, render: (t) => formatQty(t.qtyChange, t.uom) },
+              { label: 'Reserve change', num: true, render: (t) => (t.reserveChange ? formatQty(t.reserveChange, t.uom) : '-') },
+              { label: 'Order', render: (t) => (t.orderId ? id(t.orderId) : '-') },
+              { label: 'By', render: (t) => t.performedBy },
             ]}
           />
         </Card>
       </div>
+    );
+  }
 
-      <Card title="Recent inventory transactions" action={canOpen('materials') ? <Btn onClick={go('materials')}>Stock ledger</Btn> : undefined}>
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+      <Card title="Profit by order">
         <DataTable
-          rows={newestTransactions(state).slice(0, 8)}
-          rowKey={(t) => t.id}
-          empty="No stock movement yet."
-          onRowClick={(t) => (t.orderId ? openOrderDetails(t.orderId, 'inventory') : setActiveTab('materials'))}
+          rows={f.orders.slice(0, 8)}
+          rowKey={(x) => x.order.orderId}
+          empty="No orders yet."
+          onRowClick={(x) => openOrderDetails(x.order.orderId, 'costs')}
           columns={[
-            { label: 'When', render: (t) => <span className="whitespace-nowrap">{t.timestamp}</span> },
-            { label: 'Type', render: (t) => t.type },
-            { label: 'Item', render: (t) => state.items.find((i) => i.code === t.itemCode)?.name || t.itemCode },
-            { label: 'Stock change', num: true, render: (t) => formatQty(t.qtyChange, t.uom) },
-            { label: 'Reserve change', num: true, render: (t) => (t.reserveChange ? formatQty(t.reserveChange, t.uom) : '-') },
-            { label: 'Order', render: (t) => (t.orderId ? id(t.orderId) : '-') },
-            { label: 'By', render: (t) => t.performedBy },
+            { label: 'Order', render: (x) => id(x.order.orderId) },
+            { label: 'Revenue', num: true, render: (x) => formatINR(x.cost.netOrderRevenue) },
+            { label: 'Expected profit', num: true, render: (x) => (x.plan ? formatSignedINR(x.plan.expectedProfit) : '-') },
+            { label: 'Actual profit', num: true, render: (x) => (x.cost.isRealised ? <span className={x.cost.netProfit >= 0 ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>{formatSignedINR(x.cost.netProfit)}</span> : 'Not dispatched') },
           ]}
+        />
+      </Card>
+      <Card title="Estimated and actual cost by order">
+        <BarList
+          rows={f.orders.filter((x) => x.cost.estimatedTotalCost > 0).slice(0, 8).map((x) => ({
+            key: x.order.orderId,
+            label: `${x.order.orderId} ${x.order.customerName}`,
+            bars: [
+              { name: 'Estimated', value: x.cost.estimatedTotalCost, color: 'bg-slate-400' },
+              { name: 'Actual', value: x.cost.totalActualOrderCost, color: 'bg-blue-700' },
+            ],
+          }))}
+          format={formatINR}
+          onClick={(k) => openOrderDetails(k, 'costs')}
         />
       </Card>
     </div>

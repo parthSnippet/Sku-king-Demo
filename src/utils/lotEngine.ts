@@ -510,6 +510,15 @@ export function getLatestBomForItem(
   return getBomsInForce(itemCode, boms, asOfDate)[0] || usable[0];
 }
 
+/**
+ * The newest version that waits for approval, of the variant that is in use now. A change of the
+ * material list goes on from it, so that nothing entered before is lost.
+ */
+export function getWaitingBom(itemCode: string, boms: BomMaster[]): BomMaster | undefined {
+  const inUse = getLatestBomForItem(itemCode, boms);
+  return boms.find((b) => b.parentItemCode === itemCode && b.status === 'Draft' && (!inUse || (b.variant || '') === (inUse.variant || '')));
+}
+
 export function isMaintenanceOverdue(nextMaintenanceIso: string, refDateIso: string = TODAY_ISO): boolean {
   if (!nextMaintenanceIso) return false;
   return nextMaintenanceIso < refDateIso;

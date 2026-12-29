@@ -5,6 +5,7 @@ import {
   JobLot,
   LabourEntry,
   LotTransaction,
+  Machine,
   MachineUsageLog,
   MaterialIssueLog,
   MaterialUsageLog,
@@ -16,7 +17,7 @@ import {
   WorkOrderPartRequirement,
   WorkOrderStatus,
 } from '../types/erp';
-import { formatRate } from '../data/initialErpData';
+import { formatDateDDMMMYYYY, formatRate } from '../data/initialErpData';
 import { DEFAULT_TARIFF_PER_KWH, OVERTIME_MULTIPLIER, round2 } from '../utils/costingEngine';
 import {
   getLatestBomForItem,
@@ -41,6 +42,7 @@ import {
   ActionOutcome,
   Actor,
   attempt,
+  figure,
   audit,
   fail,
   findItem,
@@ -203,7 +205,7 @@ export function releaseOrderToProduction(
       const open = qtyNeedingProduction(progress.products.find((p) => p.productCode === line.productCode)!);
       if (open <= 0) continue;
       const qty = opts.qty ? requireQty(opts.qty, line.uom) : open;
-      if (qty > open) fail(`Only ${open} ${line.uom} of ${line.productName} still needs a work order.`);
+      if (qty > open) fail(`Only ${figure(open)} ${line.uom} of ${line.productName} still needs a work order.`);
       const routing = order.routingSnapshot.filter((s) => !s.productCode || s.productCode === line.productCode);
       const machine =
         opts.machineId ||
@@ -270,7 +272,7 @@ function moveLot(state: ErpPersistentState, input: MoveLotInput, actor: Actor, m
   const ok = part(input.qtyOk, 'OK quantity');
   const rejected = part(input.qtyRejected, 'Rejected quantity');
   const rework = part(input.qtyRework, 'Rework quantity');
-  if (moved - active > 0.001) fail(`Only ${active} ${lot.uom} is available in ${lot.lotId}.`);
+  if (moved - active > 0.001) fail(`Only ${figure(active)} ${lot.uom} is available in ${lot.lotId}.`);
   const gap = Number((moved - ok - rejected - rework).toFixed(4));
   if (Math.abs(gap) > 0.001) fail(`OK + rejected + rework must equal the moved quantity (difference ${gap}).`);
 
@@ -393,7 +395,7 @@ export function executeLotMove(state: ErpPersistentState, input: MoveLotInput, a
     const next = audit(res.state, actor, input.overrideReason ? 'LOT_MOVE_OVERRIDE' : 'LOT_MOVE', 'WorkOrder', input.woNumber, `${res.peCode}: ${input.qtyOk} OK, ${input.qtyRejected} rejected, ${input.qtyRework} rework.`);
     return {
       state: next,
-      message: input.isReturnToStore ? `Returned ${input.qtyMoved} from ${input.lotId}.` : `${res.peCode}: ${input.qtyOk} OK, ${input.qtyRejected} rejected, ${input.qtyRework} rework.`,
+      message: input.isReturnToStore ? `Returned ${figure(input.qtyMoved)} from ${input.lotId}.` : `${res.peCode}: ${figure(input.qtyOk)} OK, ${figure(input.qtyRejected)} rejected, ${figure(input.qtyRework)} rework.`,
     };
   });
 }
@@ -429,7 +431,7 @@ export function recordOperationProgress(state: ErpPersistentState, input: Operat
     const available = waiting(state).reduce((s, x) => s + x.qty, 0);
     if (left > available + 0.0005) {
       fail(available > 0
-        ? `Only ${roundByUom(available, wo.uom)} ${wo.uom} is ready at ${step.opName}.`
+        ? `Only ${figure(roundByUom(available, wo.uom))} ${wo.uom} is ready at ${step.opName}.`
         : `Nothing is ready at ${step.opName}. Finish the previous operation first.`);
     }
     const base = {
@@ -459,7 +461,7 @@ export function recordOperationProgress(state: ErpPersistentState, input: Operat
       left = roundByUom(left - qty, wo.uom);
     }
     working = audit(working, actor, 'OPERATION', 'WorkOrder', wo.woNumber, `${step.opName}: ${input.okQty} OK, ${input.rejectedQty} rejected, ${input.reworkQty} rework.`);
-    return { state: working, message: `${step.opName}: ${input.okQty} OK, ${input.rejectedQty} rejected, ${input.reworkQty} rework.` };
+    return { state: working, message: `${step.opName}: ${figure(input.okQty)} OK, ${figure(input.rejectedQty)} rejected, ${figure(input.reworkQty)} rework.` };
   });
 }
 
@@ -532,7 +534,7 @@ function doIssue(state: ErpPersistentState, input: MaterialMoveInput, actor: Act
     reserved = pos?.reservedQty || 0;
     additional = qty > (pos?.balanceToIssue || 0) + 0.0005;
     if (additional && !(input.reason || '').trim()) {
-      fail(`Only ${pos?.balanceToIssue || 0} ${item.uom} of ${item.name} is left in the plan. Give a reason for the additional issue.`);
+      fail(`Only ${figure(pos?.balanceToIssue || 0)} ${item.uom} of ${item.name} is left in the plan. Give a reason for the additional issue.`);
     }
   }
   const fromReserve = Math.min(reserved, qty);
@@ -556,8 +558,14 @@ function doIssue(state: ErpPersistentState, input: MaterialMoveInput, actor: Act
   return audit(next, actor, additional ? 'ADDITIONAL_ISSUE' : 'MATERIAL_ISSUE', 'MaterialIssue', log.id, `${qty} ${item.uom} of ${item.code} to ${wo.woNumber}.${log.reason ? ` ${log.reason}` : ''}`);
 }
 
+/** "5 kg of Copper Wire", for messages. */
+function quantityOf(state: ErpPersistentState, input: MaterialMoveInput): string {
+  const item = findItem(state, input.itemCode);
+  return `${figure(input.qty)} ${item.uom} of ${item.name}`;
+}
+
 export function issueMaterial(state: ErpPersistentState, input: MaterialMoveInput, actor: Actor): ActionOutcome {
-  return attempt(() => ({ state: doIssue(state, input, actor), message: `Issued ${input.qty} of ${input.itemCode} to ${input.woNumber}.` }));
+  return attempt(() => ({ state: doIssue(state, input, actor), message: `Issued ${quantityOf(state, input)} to ${input.woNumber}.` }));
 }
 
 /** Issues everything still planned for an order, as far as stock allows. */
@@ -576,7 +584,7 @@ export function issuePlannedMaterials(state: ErpPersistentState, woNumber: strin
       count += 1;
     }
     if (count === 0) fail(short > 0 ? 'No stock is available for the remaining materials.' : 'All planned material is already issued.');
-    return { state: next, warn: short > 0, message: `Issued ${count} material(s) to ${woNumber}.${short > 0 ? ` ${short} still short.` : ''}` };
+    return { state: next, warn: short > 0, message: `Issued ${count} ${count === 1 ? 'material' : 'materials'} to ${woNumber}.${short > 0 ? ` ${short} still short.` : ''}` };
   });
 }
 
@@ -586,7 +594,7 @@ function doReturn(state: ErpPersistentState, input: MaterialMoveInput, actor: Ac
   const item = findItem(state, input.itemCode);
   const qty = requireQty(input.qty, item.uom, 'Return quantity');
   const flow = flowOf(state, wo, item.code);
-  if (qty > flow.onFloorQty + 0.0005) fail(`Only ${flow.onFloorQty} ${item.uom} of ${item.name} is on the shop floor of ${wo.woNumber}.`);
+  if (qty > flow.onFloorQty + 0.0005) fail(`Only ${figure(flow.onFloorQty)} ${item.uom} of ${item.name} is on the shop floor of ${wo.woNumber}.`);
   const log: MaterialIssueLog = {
     ...issueLog(state, wo, order?.orderId, item.code, actor),
     kind: 'Return', returnedQty: qty, consumedQty: -qty, unitRate: flow.avgIssueRate, reason: (input.reason || '').trim() || undefined,
@@ -602,7 +610,7 @@ function doReturn(state: ErpPersistentState, input: MaterialMoveInput, actor: Ac
 }
 
 export function returnMaterial(state: ErpPersistentState, input: MaterialMoveInput, actor: Actor): ActionOutcome {
-  return attempt(() => ({ state: doReturn(state, input, actor), message: `Returned ${input.qty} of ${input.itemCode} to store.` }));
+  return attempt(() => ({ state: doReturn(state, input, actor), message: `Returned ${quantityOf(state, input)} to the store.` }));
 }
 
 export interface MaterialUsageInput {
@@ -636,7 +644,7 @@ function doUsage(state: ErpPersistentState, input: MaterialUsageInput, actor: Ac
   if (scrapValue > 0 && recoverable <= 0) fail('Enter the recoverable quantity for this scrap value.');
   const flow = flowOf(state, wo, item.code);
   if (used + waste > flow.onFloorQty + 0.0005) {
-    fail(`Only ${flow.onFloorQty} ${item.uom} of ${item.name} is on the shop floor of ${wo.woNumber}. Issue more material first.`);
+    fail(`Only ${figure(flow.onFloorQty)} ${item.uom} of ${item.name} is on the shop floor of ${wo.woNumber}. Issue more material first.`);
   }
   const seq = (state.counters.usageSeq || 0) + 1;
   const id = yearlyId('USE', seq);
@@ -680,7 +688,7 @@ export function logMaterialUsage(state: ErpPersistentState, input: MaterialUsage
       warn: Boolean(over),
       message: over
         ? `Recorded. Wastage of ${pos.itemName} is now ${pos.wastageVarianceQty} ${pos.uom} above plan.`
-        : `Recorded usage of ${input.itemCode}.`,
+        : `Saved for ${findItem(next, input.itemCode).name}: ${figure(input.usedQty)} used, ${figure(input.wastageQty || 0)} wasted.`,
     };
   });
 }
@@ -711,7 +719,7 @@ export function commitMaterialIssue(state: ErpPersistentState, input: MaterialIs
     if (used + waste > 0) {
       next = doUsage(next, { woNumber: input.woNumber, itemCode: item.code, usedQty: used, wastageQty: waste, reason: waste > 0 ? 'Other' : undefined, remarks: input.scrapType }, actor);
     }
-    return { state: next, message: `Posted ${issued} ${item.uom} of ${item.code} to ${input.woNumber}.` };
+    return { state: next, message: `Saved ${figure(issued)} ${item.uom} of ${item.name} for ${input.woNumber}.` };
   });
 }
 
@@ -765,10 +773,10 @@ export function addLabourEntry(state: ErpPersistentState, input: AddLabourInput,
     if (regular + overtime <= 0) fail('Enter the hours worked.');
     const mine = state.labourEntries.filter((l) => l.employeeId === emp.id && l.date === date);
     if (mine.some((l) => l.woNumber === wo.woNumber && l.operationCode === input.operationCode && !l.reversed && !l.reversalOf)) {
-      fail(`${emp.name} already has hours for ${wo.woNumber} ${input.operationCode} on ${date}. Reverse that entry to correct it.`);
+      fail(`${emp.name} already has hours for ${wo.woNumber} ${input.operationCode} on ${formatDateDDMMMYYYY(date)}. Reverse that entry to correct it.`);
     }
     const total = mine.reduce((s, l) => s + l.regularHours + l.overtimeHours, 0) + regular + overtime;
-    if (total > 24) fail(`${emp.name} would have ${total} hours on ${date}.`);
+    if (total > 24) fail(`${emp.name} would have ${total} hours on ${formatDateDDMMMYYYY(date)}.`);
     const seq = (state.counters.labourSeq || 0) + 1;
     const entry: LabourEntry = {
       id: yearlyId('LAB', seq), date, orderId: order?.orderId, woNumber: wo.woNumber, operationCode: input.operationCode, employeeId: emp.id, employeeName: emp.name,
@@ -806,7 +814,7 @@ export function addMachineUsageLog(state: ErpPersistentState, input: AddMachineU
     const down = requireNonNegative(input.downtimeHours, 'Downtime');
     if (hours <= 0) fail('Enter the running hours.');
     const day = state.machineUsageLogs.filter((l) => l.machineId === machine.id && l.date === date).reduce((s, l) => s + l.actualHours + l.downtimeHours, 0);
-    if (day + hours + down > 24) fail(`${machine.name} would have more than 24 hours on ${date}.`);
+    if (day + hours + down > 24) fail(`${machine.name} would have more than 24 hours on ${formatDateDDMMMYYYY(date)}.`);
     const kwh = requireNonNegative(input.energyKwh, 'Energy');
     const seq = (state.counters.machLogSeq || 0) + 1;
     const log: MachineUsageLog = {
@@ -820,13 +828,27 @@ export function addMachineUsageLog(state: ErpPersistentState, input: AddMachineU
   });
 }
 
-export function toggleMachineStatus(state: ErpPersistentState, machineId: string, actor: Actor): ActionOutcome {
+export type MachineInput = Pick<Machine, 'name' | 'category' | 'speed' | 'capacity' | 'status' | 'powerKw' | 'hourlyCost' | 'nextMaintenance'> & { id?: string };
+
+/** Adds a machine, or changes one when its id is given. Hours already recorded keep the rate they were booked with. */
+export function saveMachine(state: ErpPersistentState, input: MachineInput, actor: Actor): ActionOutcome {
   return attempt(() => {
-    const m = state.machines.find((x) => x.id === machineId) || fail('Machine not found.');
-    const cycle = ['Running', 'Idle', 'Maintenance'] as const;
-    const status = cycle[(cycle.indexOf(m.status) + 1) % cycle.length];
-    const next = { ...state, machines: state.machines.map((x) => (x.id === machineId ? { ...x, status } : x)) };
-    return { state: audit(next, actor, 'MACHINE_STATUS', 'Machine', machineId, status), message: `${m.name} is now ${status}.` };
+    const old = input.id ? state.machines.find((m) => m.id === input.id) || fail('Machine not found.') : undefined;
+    const name = requireText(input.name, 'Machine name');
+    if (state.machines.some((m) => m.id !== input.id && m.name.trim().toLowerCase() === name.toLowerCase())) fail(`Machine "${name}" already exists.`);
+    const hourlyCost = requireNonNegative(input.hourlyCost, 'Cost per hour');
+    const powerKw = requireNonNegative(input.powerKw, 'Power');
+    let n = state.machines.length + 1;
+    while (state.machines.some((m) => m.id === `MCH-${String(n).padStart(3, '0')}`)) n += 1;
+    const id = old?.id || `MCH-${String(n).padStart(3, '0')}`;
+    const rec: Machine = { ...(old || { utilization: 0, downtimeHrs: 0 }), ...input, id, name, hourlyCost, powerKw };
+    const next = { ...state, machines: old ? state.machines.map((m) => (m.id === id ? rec : m)) : [...state.machines, rec] };
+    const statusChanged = old && old.status !== rec.status;
+    return {
+      state: audit(next, actor, statusChanged ? 'MACHINE_STATUS' : old ? 'UPDATE' : 'CREATE', 'Machine', id, `${name}: ${rec.status}, ${formatRate(hourlyCost)} per hour, next service ${rec.nextMaintenance || 'not planned'}.`),
+      id,
+      message: statusChanged ? `${name} is now ${rec.status}.` : `Saved machine ${name}.`,
+    };
   });
 }
 
@@ -850,6 +872,6 @@ export function setExpensePaymentStatus(state: ErpPersistentState, expenseId: st
   return attempt(() => {
     if (!state.orderExpenses.some((e) => e.id === expenseId)) fail('Expense not found.');
     const next = { ...state, orderExpenses: state.orderExpenses.map((e) => (e.id === expenseId ? { ...e, paymentStatus: status } : e)) };
-    return { state: audit(next, actor, 'EXPENSE_PAYMENT', 'OrderExpense', expenseId, status), message: `${expenseId} marked ${status}.` };
+    return { state: audit(next, actor, 'EXPENSE_PAYMENT', 'OrderExpense', expenseId, status), message: `Payment of ${expenseId} is now: ${status}.` };
   });
 }

@@ -14,13 +14,14 @@ import {
 import { formatRate } from '../data/initialErpData';
 import { round2 } from '../utils/costingEngine';
 import { canDeleteInventoryItem, nowTimestampLabel } from '../utils/erpTransactions';
-import { getLatestBomForItem, roundByUom } from '../utils/lotEngine';
+import { getLatestBomForItem, getWaitingBom, roundByUom } from '../utils/lotEngine';
 import { getMaterialPositions, getOrderEstimate } from '../utils/orderProgress';
 import { addDays, TODAY_ISO } from '../utils/today';
 import {
   ActionOutcome,
   Actor,
   attempt,
+  figure,
   audit,
   fail,
   findItem,
@@ -93,7 +94,7 @@ export function recordInventoryOp(state: ErpPersistentState, input: InventoryOpI
       remarks: input.remarks || input.type,
     });
     next = audit(next, actor, input.type.toUpperCase().replace(/\s+/g, '_'), 'InventoryItem', item.code, `${input.type}: ${sign * qty} ${item.uom} (${input.remarks || '-'})`);
-    return { state: next, message: `Recorded ${input.type} for ${item.code}.` };
+    return { state: next, message: `Saved for ${item.name}: ${input.type.toLowerCase()} of ${figure(qty)} ${item.uom}.` };
   });
 }
 
@@ -102,7 +103,7 @@ export function deleteInventoryItem(state: ErpPersistentState, itemCode: string,
     const check = canDeleteInventoryItem(itemCode, state);
     if (!check.ok) fail(check.reason || 'Item has history and cannot be deleted.');
     const next = { ...state, items: state.items.filter((i) => i.code !== itemCode) };
-    return { state: audit(next, actor, 'DELETE', 'InventoryItem', itemCode, 'Deleted unused item.'), message: `Deleted ${itemCode}.` };
+    return { state: audit(next, actor, 'DELETE', 'InventoryItem', itemCode, 'Deleted unused item.'), message: `Deleted ${findItem(state, itemCode).name} (${itemCode}).` };
   });
 }
 
@@ -176,12 +177,12 @@ export function upsertItem(state: ErpPersistentState, input: ItemInput, actor: A
 
 function validateBom(state: ErpPersistentState, bom: BomMaster): void {
   const parent = findItem(state, bom.parentItemCode);
-  if (bom.lines.length === 0) fail('Add at least one material to the BOM.');
+  if (bom.lines.length === 0) fail('Add at least one material.');
   const seen = new Set<string>();
   for (const l of bom.lines) {
     const child = findItem(state, l.childItemCode);
     if (child.code === parent.code) fail(`${parent.name} cannot contain itself.`);
-    if (seen.has(child.code)) fail(`${child.name} is in the BOM twice.`);
+    if (seen.has(child.code)) fail(`${child.name} is in the material list twice.`);
     seen.add(child.code);
     if (!(Number(l.qtyPer) > 0)) fail(`Quantity of ${child.name} must be greater than zero.`);
     if (!(Number(l.scrapPct) >= 0 && Number(l.scrapPct) <= 100)) fail(`Wastage of ${child.name} must be between 0 and 100%.`);
@@ -190,13 +191,13 @@ function validateBom(state: ErpPersistentState, bom: BomMaster): void {
       if (findItem(state, alt).uom !== child.uom) fail(`Alternative ${alt} has a different unit than ${child.name}.`);
     }
   }
-  if (bom.effectiveTo && bom.effectiveTo < bom.effectiveFrom) fail('The BOM end date is before its start date.');
+  if (bom.effectiveTo && bom.effectiveTo < bom.effectiveFrom) fail('The end date is before the start date.');
   // A material may not lead back to the product through its own BOM.
   const stack = [...seen];
   const visited = new Set<string>();
   while (stack.length > 0) {
     const code = stack.pop()!;
-    if (code === parent.code) fail(`This BOM would make ${parent.name} a part of itself.`);
+    if (code === parent.code) fail(`This material list would make ${parent.name} a part of itself.`);
     if (visited.has(code)) continue;
     visited.add(code);
     state.boms
@@ -242,9 +243,9 @@ export function saveBomMaster(state: ErpPersistentState, bom: BomMaster, actor: 
     let rec: BomMaster;
     let message: string;
     if (existing && !bomIsApproved(existing)) {
-      if (existing.status === 'Obsolete') fail(`${existing.bomCode} is obsolete. Create a new version instead.`);
+      if (existing.status === 'Obsolete') fail(`Version ${existing.version} is replaced already. Create a new version instead.`);
       rec = { ...bom, status: 'Draft', approvedBy: undefined, approvedAt: undefined };
-      message = `Saved draft ${rec.bomCode}.`;
+      message = `Saved version ${rec.version}. It waits for approval.`;
     } else {
       // An approved version is never overwritten: orders may already depend on it.
       const ids = existing || !bom.bomCode.trim() ? nextBomVersion(state, bom.parentItemCode) : { bomCode: bom.bomCode.trim(), version: bom.version || 'R01' };
@@ -258,7 +259,7 @@ export function saveBomMaster(state: ErpPersistentState, bom: BomMaster, actor: 
         effectiveTo: existing ? undefined : bom.effectiveTo,
         revisionNote: bom.revisionNote || (existing ? `Based on ${existing.bomCode}` : undefined),
       };
-      message = `Saved ${rec.bomCode} as a draft. Approve it to use it for new orders.`;
+      message = `Saved version ${rec.version}. It waits for approval.`;
     }
     const inList = state.boms.some((b) => b.bomCode === rec.bomCode);
     const next = {
@@ -273,9 +274,9 @@ export function saveBomMaster(state: ErpPersistentState, bom: BomMaster, actor: 
 export function approveBom(state: ErpPersistentState, bomCode: string, actor: Actor): ActionOutcome {
   return attempt(() => {
     const bom = state.boms.find((b) => b.bomCode === bomCode) || fail(`BOM ${bomCode} not found.`);
-    if (bom.status !== 'Draft') fail('Only a draft BOM can be approved.');
+    if (bom.status !== 'Draft') fail('Only a new version that waits for approval can be approved.');
     const next = markBomApproved(state, bomCode, actor);
-    return { state: audit(next, actor, 'BOM_APPROVE', 'BOM', bomCode, `Approved ${bom.version} for ${bom.parentItemCode}.`), message: `${bomCode} approved. New orders will use it.` };
+    return { state: audit(next, actor, 'BOM_APPROVE', 'BOM', bomCode, `Approved ${bom.version} for ${bom.parentItemCode}.`), message: `Version ${bom.version} is approved. New orders will use it.` };
   });
 }
 
@@ -302,7 +303,7 @@ export function saveItemRouting(state: ErpPersistentState, itemCode: string, ste
   return attempt(() => {
     findItem(state, itemCode);
     const next = { ...state, routings: { ...state.routings, [itemCode]: checkRouting(steps) } };
-    return { state: audit(next, actor, 'ROUTING_SAVE', 'Routing', itemCode, `${steps.length} operations.`), message: `Saved routing for ${itemCode}.` };
+    return { state: audit(next, actor, 'ROUTING_SAVE', 'Routing', itemCode, `${steps.length} operations.`), message: `Saved the operations of ${findItem(state, itemCode).name}.` };
   });
 }
 
@@ -317,7 +318,7 @@ export function saveOperationsList(state: ErpPersistentState, ops: OperationDef[
       codes.add(code);
     }
     const next = { ...state, operations: ops.map((op) => ({ ...op })) };
-    return { state: audit(next, actor, 'OPERATIONS_SAVE', 'Operations', 'MASTER', `${ops.length} operations.`), message: 'Updated the operations master.' };
+    return { state: audit(next, actor, 'OPERATIONS_SAVE', 'Operations', 'MASTER', `${ops.length} operations.`), message: 'Saved the list of operations.' };
   });
 }
 
@@ -343,23 +344,23 @@ export function saveFullProductSetup(
     const saved = putItem(state, input.item, actor);
     let next = saved.state;
     let note = '';
-    const lines = input.bomLines.filter((l) => l.childItemCode && l.qtyPer > 0);
+    const lines = input.bomLines.filter((l) => l.childItemCode);
+    for (const l of lines) if (!(Number(l.qtyPer) > 0)) fail(`Enter how much ${findItem(state, l.childItemCode).name} is needed.`);
     if (lines.length > 0) {
-      const versions = state.boms.filter((b) => b.parentItemCode === saved.code);
-      const current = getLatestBomForItem(saved.code, versions);
+      const waiting = getWaitingBom(saved.code, state.boms);
+      const current = waiting || getLatestBomForItem(saved.code, state.boms);
       const same =
         current &&
         current.lines.length === lines.length &&
         lines.every((l) => current.lines.some((c) => c.childItemCode === l.childItemCode && c.qtyPer === Number(l.qtyPer) && c.scrapPct === Number(l.scrapPct || 0)));
       if (!same) {
-        const ids = nextBomVersion(state, saved.code);
+        // A version that waits for approval is changed itself. One that was approved never is.
+        const ids = waiting || nextBomVersion(state, saved.code);
         const bom: BomMaster = {
-          ...ids,
-          parentItemCode: saved.code,
-          variant: current?.variant,
-          effectiveFrom: TODAY_ISO,
+          ...(waiting || { parentItemCode: saved.code, variant: current?.variant, effectiveFrom: TODAY_ISO, revisionNote: 'Saved from product setup' }),
+          bomCode: ids.bomCode,
+          version: ids.version,
           status: 'Draft',
-          revisionNote: 'Saved from product setup',
           lines: lines.map((l, i) => ({
             ...(current?.lines.find((c) => c.childItemCode === l.childItemCode) || {}),
             id: `BL-${ids.bomCode}-${i + 1}`,
@@ -368,10 +369,12 @@ export function saveFullProductSetup(
             scrapPct: num(l.scrapPct),
           })),
         };
-        next = { ...next, counters: { ...next.counters, bomSeq: next.counters.bomSeq + 1 }, boms: [bom, ...next.boms] };
+        next = waiting
+          ? { ...next, boms: next.boms.map((b) => (b.bomCode === bom.bomCode ? bom : b)) }
+          : { ...next, counters: { ...next.counters, bomSeq: next.counters.bomSeq + 1 }, boms: [bom, ...next.boms] };
         validateBom(next, bom);
         if (mayApproveBom) next = markBomApproved(next, bom.bomCode, actor);
-        note = mayApproveBom ? ` BOM ${ids.version} is now in force.` : ` BOM ${ids.version} is saved as a draft and needs approval.`;
+        note = mayApproveBom ? ` Material list ${ids.version} is now in use.` : ` Material list ${ids.version} waits for approval.`;
       }
     }
     if (input.routingSteps.length > 0) {
@@ -383,16 +386,16 @@ export function saveFullProductSetup(
         },
       };
     }
-    return { state: next, id: saved.code, message: `Saved ${saved.code} (${input.item.name.trim()}).${note}` };
+    return { state: next, id: saved.code, message: `Saved ${input.item.name.trim()} (${saved.code}).${note}` };
   });
 }
 
 export function saveQcTemplate(state: ErpPersistentState, tpl: Omit<QcTemplate, 'id'> & { id?: string }, actor: Actor): ActionOutcome {
   return attempt(() => {
-    const name = requireText(tpl.name, 'Template name');
-    if (tpl.params.length === 0) fail('Add at least one inspection parameter.');
+    const name = requireText(tpl.name, 'Name of the check list');
+    if (tpl.params.length === 0) fail('Add at least one check.');
     for (const p of tpl.params) {
-      requireText(p.parameter, 'Parameter name');
+      requireText(p.parameter, 'Name of the check');
       if (p.min !== undefined && p.max !== undefined && p.min > p.max) fail(`${p.parameter}: the minimum is above the maximum.`);
     }
     let n = state.qcTemplates.length + 1;
@@ -401,7 +404,7 @@ export function saveQcTemplate(state: ErpPersistentState, tpl: Omit<QcTemplate, 
     const rec: QcTemplate = { ...tpl, id, name };
     const exists = state.qcTemplates.some((t) => t.id === id);
     const next = { ...state, qcTemplates: exists ? state.qcTemplates.map((t) => (t.id === id ? rec : t)) : [...state.qcTemplates, rec] };
-    return { state: audit(next, actor, 'QC_TEMPLATE', 'QcTemplate', id, name), id, message: `Saved QC template "${name}".` };
+    return { state: audit(next, actor, 'QC_TEMPLATE', 'QcTemplate', id, name), id, message: `Saved the check list "${name}".` };
   });
 }
 
@@ -422,8 +425,11 @@ export function upsertSupplier(state: ErpPersistentState, supplier: Omit<Supplie
       } while (state.suppliers.some((s) => s.id === id));
     }
     const rec: Supplier = { ...supplier, id, name };
+    const oldName = state.suppliers.find((s) => s.id === id)?.name;
     const next = {
       ...state,
+      // Items carry the name of their usual supplier.
+      items: oldName && oldName !== name ? state.items.map((i) => (i.supplier === oldName ? { ...i, supplier: name } : i)) : state.items,
       counters: { ...state.counters, supplierSeq: seq },
       suppliers: supplier.id ? state.suppliers.map((s) => (s.id === id ? rec : s)) : [rec, ...state.suppliers],
     };
@@ -463,7 +469,7 @@ export function createPurchaseRequisition(
 ): ActionOutcome {
   return attempt(() => {
     const res = addRequisition(state, input, actor);
-    return { ...res, message: `Created requisition ${res.id} for ${input.itemCode}.` };
+    return { ...res, orderId: input.orderId, message: `Created requisition ${res.id} for ${findItem(state, input.itemCode).name}.` };
   });
 }
 
@@ -480,7 +486,7 @@ export function requestShortages(state: ErpPersistentState, orderId: string, act
     for (const m of short) {
       next = addRequisition(next, { orderId, itemCode: m.itemCode, requestedQty: m.need, remarks: `Shortage for ${orderId}` }, actor).state;
     }
-    return { state: next, message: `Created ${short.length} purchase requisition(s) for ${orderId}.` };
+    return { state: next, orderId, message: `Created ${short.length} purchase ${short.length === 1 ? 'requisition' : 'requisitions'} for ${orderId}.` };
   });
 }
 
@@ -559,7 +565,7 @@ export function createPurchaseOrder(state: ErpPersistentState, input: CreatePoIn
         ? state.purchaseRequisitions.map((p) => (p.id === pr.id ? { ...p, status: 'Converted to PO' as const } : p))
         : state.purchaseRequisitions,
     };
-    return { state: audit(next, actor, 'CREATE', 'PurchaseOrder', poId, `${supplier.name}: ${formatRate(po.totalAmount)}.`), id: poId, message: `Created purchase order ${poId}.` };
+    return { state: audit(next, actor, 'CREATE', 'PurchaseOrder', poId, `${supplier.name}: ${formatRate(po.totalAmount)}.`), id: poId, orderId: po.orderId, message: `Created purchase order ${poId}.` };
   });
 }
 
@@ -592,7 +598,7 @@ export function receivePurchaseOrderItem(state: ErpPersistentState, input: Recei
     const rejected = roundByUom(requireNonNegative(input.rejectedQty, 'Rejected quantity'), line.uom);
     if (Math.abs(accepted + rejected - received) > 0.0005) fail('Accepted + rejected must equal the received quantity.');
     const open = roundByUom(line.orderedQty - line.receivedQty, line.uom);
-    if (accepted > open + 0.0005) fail(`Only ${open} ${line.uom} of ${line.itemCode} is still open on ${po.poId}.`);
+    if (accepted > open + 0.0005) fail(`Only ${figure(open)} ${line.uom} of ${findItem(state, line.itemCode).name} is still open on ${po.poId}.`);
 
     const seq = (state.counters.grnSeq || 0) + 1;
     const grnId = yearlyId('GRN', seq);
@@ -626,7 +632,7 @@ export function receivePurchaseOrderItem(state: ErpPersistentState, input: Recei
       if (!['Dispatched', 'Delivered', 'Closed', 'Cancelled'].includes(order.status)) next = reserveForOrder(next, po.orderId, actor);
     }
     next = refreshOrder(next, po.orderId, actor, `Material received on ${grnId}.`);
-    return { state: audit(next, actor, 'GOODS_RECEIPT', 'GRN', grnId, `+${accepted} ${line.uom} of ${line.itemCode}.`), id: grnId, message: `Receipt ${grnId} posted: ${accepted} ${line.uom} added to stock.` };
+    return { state: audit(next, actor, 'GOODS_RECEIPT', 'GRN', grnId, `+${accepted} ${line.uom} of ${line.itemCode}.`), id: grnId, orderId: po.orderId, message: `Receipt ${grnId} posted: ${figure(accepted)} ${line.uom} added to stock.` };
   });
 }
 
@@ -634,6 +640,6 @@ export function updatePoPaymentStatus(state: ErpPersistentState, poId: string, s
   return attempt(() => {
     if (!state.purchaseOrders.some((p) => p.poId === poId)) fail(`${poId} not found.`);
     const next = { ...state, purchaseOrders: state.purchaseOrders.map((p) => (p.poId === poId ? { ...p, paymentStatus: status } : p)) };
-    return { state: audit(next, actor, 'PO_PAYMENT', 'PurchaseOrder', poId, `Payment ${status}.`), message: `${poId} marked ${status}.` };
+    return { state: audit(next, actor, 'PO_PAYMENT', 'PurchaseOrder', poId, `Payment ${status}.`), message: `Payment of ${poId} is now: ${status}.` };
   });
 }

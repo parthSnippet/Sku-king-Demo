@@ -1,7 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 /** Keeps the menu and the other pages usable when one part of the screen fails. Saved data is not touched. */
-export class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+export class ErrorBoundary extends Component<{ children: ReactNode; onRetry?: () => void }, { error: Error | null }> {
   state: { error: Error | null } = { error: null };
 
   static getDerivedStateFromError(error: Error) {
@@ -21,11 +21,14 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: E
         <p className="mt-1 text-sm text-slate-600">
           Your saved data has not been changed. Try again, or open another page.
         </p>
-        <p className="mt-3 text-xs font-mono text-slate-500 break-words">{error.message}</p>
+        <p className="mt-3 text-sm text-slate-800 break-words">{error.message}</p>
         <div className="mt-4 flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => this.setState({ error: null })}
+            onClick={() => {
+              this.setState({ error: null });
+              this.props.onRetry?.();
+            }}
             className="rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold px-4 py-2 cursor-pointer"
           >
             Try again

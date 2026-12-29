@@ -27,42 +27,6 @@ export const OVERTIME_MULTIPLIER = 1.5;
 /** Default electricity tariff, in rupees per kWh. */
 export const DEFAULT_TARIFF_PER_KWH = 8.5;
 
-export interface MrpLineResult {
-  childItemCode: string;
-  itemName: string;
-  uom: Uom;
-  requiredQty: number;
-  availableStock: number;
-  reservedOtherOrders: number;
-  freeStock: number;
-  shortageQty: number;
-  unitCost: number;
-  expectedProcurementCost: number;
-  leadTimeDays: number;
-  supplier: string;
-}
-
-/** Material requirement of an order against stock. The order's own reservation counts as available to it. */
-export function calculateOrderMrp(order: CustomerOrder, state: ErpPersistentState): MrpLineResult[] {
-  return getMaterialPositions(state, order).map((m) => {
-    const item = state.items.find((i) => i.code === m.itemCode);
-    return {
-      childItemCode: m.itemCode,
-      itemName: m.itemName,
-      uom: m.uom,
-      requiredQty: m.plannedIssueQty,
-      availableStock: m.physicalStock,
-      reservedOtherOrders: roundByUom(Math.max(0, (item?.reservedStock || 0) - m.reservedQty), m.uom),
-      freeStock: m.availableForOrder,
-      shortageQty: m.shortageQty,
-      unitCost: m.unitCost,
-      expectedProcurementCost: round2(m.shortageQty * m.unitCost),
-      leadTimeDays: item?.leadTimeDays ?? 5,
-      supplier: item?.supplier || '—',
-    };
-  });
-}
-
 export interface OrderCostBreakdown {
   orderId: string;
   orderValue: number;
@@ -448,6 +412,18 @@ export const ORDER_STATUSES: OrderStatus[] = [
   'Cancelled',
 ];
 
+/** Hands a file to the browser's download list. */
+export function downloadFile(filename: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 export function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const escapeCell = (val: string | number) => {
     const str = String(val ?? '');
@@ -462,13 +438,5 @@ export function downloadCsv(filename: string, headers: string[], rows: Array<Arr
   ].join('\n');
 
   // The leading mark lets Excel read ₹ and Indian-language names correctly.
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  downloadFile(filename, '\uFEFF' + csvContent, 'text/csv;charset=utf-8;');
 }

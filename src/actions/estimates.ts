@@ -76,7 +76,7 @@ export function saveOrderEstimate(
     if (!SAVE_STATUSES.includes(input.status)) fail('An estimate can only be saved as draft, completed or awaiting approval.');
     validateEstimate(state, input);
     if (input.status === 'Awaiting Approval' && input.materials.length === 0) {
-      fail('The product has no materials. Approve a BOM and rebuild the estimate first.');
+      fail('The product has no materials. Approve its material list, then rebuild the estimate.');
     }
 
     // Approval data and reservations always come from the stored record, never from the form.

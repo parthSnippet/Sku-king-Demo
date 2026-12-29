@@ -10,7 +10,7 @@ export interface Actor {
 }
 
 export type ActionOutcome =
-  | { ok: true; state: ErpPersistentState; id?: string; message?: string; warn?: boolean }
+  | { ok: true; state: ErpPersistentState; id?: string; message?: string; warn?: boolean; /** The customer order that this entry moves on. */ orderId?: string }
   | { ok: false; error: string };
 
 /** Thrown inside an action to abandon it. Nothing is saved, because state is only returned on success. */
@@ -31,6 +31,9 @@ export function attempt(
     throw err;
   }
 }
+
+/** A number as it is written in a message: 1,00,000 or 60.5. */
+export const figure = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 });
 
 export function num(value: unknown): number {
   const n = Number(value);

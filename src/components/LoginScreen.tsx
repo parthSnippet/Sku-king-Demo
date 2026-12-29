@@ -1,284 +1,109 @@
 import React, { useState } from 'react';
-import { Lock, ShieldCheck, UserCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { Btn, Field, inputClass, Notice } from './ui';
+
+const STEPS = ['Enter the order of the customer', 'Plan material, people and cost, and approve', 'Make it, and enter what was really used', 'Deliver, get paid, and see the profit'];
 
 export function LoginScreen() {
   const { initialized, authError, clearAuthError, setupFirstAdmin, login } = useAuth();
-
-  // First-run admin setup fields
-  const [setupUsername, setSetupUsername] = useState('admin');
-  const [setupDisplayName, setSetupDisplayName] = useState('Parth Javiya');
-  const [setupPassword, setSetupPassword] = useState('');
-  const [setupConfirm, setSetupConfirm] = useState('');
-  const [localError, setLocalError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  // Standard sign-in fields
-  const [username, setUsername] = useState('admin');
+  const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [again, setAgain] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const type = visible ? 'text' : 'password';
+  const error = problem || authError;
 
-  const handleSetupSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLocalError(null);
     clearAuthError();
-
-    if (setupPassword.length < 6) {
-      setLocalError('Password must be at least 6 characters.');
-      return;
+    const wrong = initialized ? '' : password.length < 6 ? 'The password needs at least 6 characters.' : password !== again ? 'The two passwords are not the same.' : '';
+    setProblem(wrong);
+    if (wrong) return;
+    setBusy(true);
+    try {
+      if (initialized) await login(username, password);
+      else await setupFirstAdmin({ username, displayName: name, password });
+    } finally {
+      setBusy(false);
     }
-    if (setupPassword !== setupConfirm) {
-      setLocalError('Passwords do not match.');
-      return;
-    }
-
-    setSubmitting(true);
-    await setupFirstAdmin({
-      username: setupUsername,
-      displayName: setupDisplayName,
-      password: setupPassword,
-    });
-    setSubmitting(false);
   };
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    clearAuthError();
-    setSubmitting(true);
-    await login(username, password);
-    setSubmitting(false);
-  };
-
-  const displayedError = localError || authError;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-dvh bg-slate-50 flex flex-col justify-center py-6 px-4 sm:px-6">
       <div className="max-w-4xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-        {/* Left Context Panel */}
-        <div className="lg:col-span-5 bg-slate-900 text-slate-100 p-6 sm:p-8 flex flex-col justify-between space-y-6">
-          <div className="space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-amber-500 text-slate-950 font-extrabold flex items-center justify-center text-sm shrink-0">
-                SKP
-              </div>
-              <div>
-                <p className="text-base font-bold text-white">Sky King Packing</p>
-                <p className="text-xs text-slate-400">Shapar, Rajkot · Gujarat</p>
-              </div>
-            </div>
-
-            <div className="pt-2">
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-                Manufacturing Automation ERP
-              </h1>
-              <p className="text-sm text-slate-300 mt-2 leading-relaxed">
-                Sign in with your plant account to access production work orders, the 10-stage MES pipeline, material inventory, and costing controls.
-              </p>
+        <div className="lg:col-span-5 bg-slate-900 text-slate-100 p-5 sm:p-8">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-amber-500 text-slate-950 font-extrabold flex items-center justify-center text-sm shrink-0" aria-hidden="true">SKP</div>
+            <div>
+              <p className="text-base font-bold text-white">Sky King Packing</p>
+              <p className="text-xs text-slate-300">Shapar, Rajkot · Gujarat</p>
             </div>
           </div>
-
-          <div className="space-y-3 pt-4 border-t border-slate-800 text-xs text-slate-300">
-            <p className="font-semibold text-slate-200">Role-Based Access Levels</p>
-            <div className="space-y-2">
-              <div className="flex items-start gap-2">
-                <ShieldCheck className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
-                <p>
-                  <strong className="text-white">Admin:</strong> Full ERP, costing, financial years, and user accounts.
-                </p>
-              </div>
-              <div className="flex items-start gap-2">
-                <UserCheck className="w-4 h-4 text-blue-400 mt-0.5 shrink-0" />
-                <p>
-                  <strong className="text-white">Supervisor:</strong> Work orders, 10-stage MES, materials, and machines.
-                </p>
-              </div>
-              <div className="flex items-start gap-2">
-                <Lock className="w-4 h-4 text-emerald-400 mt-0.5 shrink-0" />
-                <p>
-                  <strong className="text-white">Operator:</strong> Live production board and stage output logging.
-                </p>
-              </div>
-            </div>
+          <div className="max-lg:hidden pt-10">
+            <p className="text-lg font-bold text-white">From the order to the profit</p>
+            <ol className="mt-4 space-y-3 text-sm text-slate-200">
+              {STEPS.map((s, i) => (
+                <li key={s} className="flex items-start gap-3">
+                  <span className="flex items-center justify-center w-6 h-6 rounded-full bg-slate-700 text-xs font-bold text-white shrink-0" aria-hidden="true">{i + 1}</span>
+                  <span className="pt-0.5">{s}</span>
+                </li>
+              ))}
+            </ol>
           </div>
         </div>
 
-        {/* Right Form Panel */}
-        <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center">
-          {!initialized ? (
-            <div className="space-y-5">
-              <div>
-                <p className="text-xs font-semibold text-blue-700">First-Run Admin Setup</p>
-                <h2 className="text-xl font-bold text-slate-900 mt-1">
-                  Claim Primary Admin Account
-                </h2>
-                <p className="text-sm text-slate-500 mt-1">
-                  Create the plant owner password to lock this ERP workspace. Once claimed, you can add Supervisor and Operator logins inside User Access.
-                </p>
-              </div>
+        <main className="lg:col-span-7 p-5 sm:p-8 space-y-5">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">{initialized ? 'Sign in' : 'Create the first login'}</h1>
+            <p className="text-sm text-slate-600 mt-1">
+              {initialized ? 'Enter your username and password.' : 'It is for the owner or manager and opens every page. Logins for the staff are added later, under User Access.'}
+            </p>
+          </div>
+          {error && <Notice tone="error">{error}</Notice>}
 
-              {displayedError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs sm:text-sm text-rose-800 font-medium"
-                >
-                  {displayedError}
-                </div>
-              )}
-
-              <form onSubmit={handleSetupSubmit} className="space-y-4">
+          <form onSubmit={submit} className="space-y-4">
+            {initialized ? (
+              <>
+                <Field label="Username" required>
+                  <input id="login-username" type="text" value={username} onChange={(e) => setUsername(e.target.value)} required autoComplete="username" autoCapitalize="none" className={inputClass} />
+                </Field>
+                <Field label="Password" required>
+                  <input id="login-password" type={type} value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" className={inputClass} />
+                </Field>
+              </>
+            ) : (
+              <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label
-                      htmlFor="setup-username"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Admin Username
-                    </label>
-                    <input
-                      id="setup-username"
-                      type="text"
-                      value={setupUsername}
-                      onChange={(e) => setSetupUsername(e.target.value)}
-                      required
-                      autoComplete="username"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="setup-name"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
-                    >
-                      Full Name
-                    </label>
-                    <input
-                      id="setup-name"
-                      type="text"
-                      value={setupDisplayName}
-                      onChange={(e) => setSetupDisplayName(e.target.value)}
-                      required
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
+                  <Field label="Your name" required>
+                    <input id="setup-name" type="text" value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" className={inputClass} />
+                  </Field>
+                  <Field label="Username" required hint="Small letters or numbers, no spaces.">
+                    <input id="setup-username" type="text" value={username} onChange={(e) => setUsername(e.target.value)} required autoComplete="username" autoCapitalize="none" className={inputClass} />
+                  </Field>
+                  <Field label="Password" required hint="At least 6 characters.">
+                    <input id="setup-pass" type={type} value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="new-password" className={inputClass} />
+                  </Field>
+                  <Field label="Password again" required>
+                    <input id="setup-confirm" type={type} value={again} onChange={(e) => setAgain(e.target.value)} required autoComplete="new-password" className={inputClass} />
+                  </Field>
                 </div>
+              </>
+            )}
+            <label className="flex w-fit min-h-9 items-center gap-2 text-sm text-slate-800 cursor-pointer">
+              <input type="checkbox" checked={visible} onChange={(e) => setVisible(e.target.checked)} /> Show password
+            </label>
+            <Btn type="submit" tone="primary" disabled={busy}>{initialized ? 'Sign In' : 'Create login and start'}</Btn>
+          </form>
 
-                <div>
-                  <label
-                    htmlFor="setup-pass"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Create Admin Password (min 6 characters)
-                  </label>
-                  <input
-                    id="setup-pass"
-                    type="password"
-                    value={setupPassword}
-                    onChange={(e) => setSetupPassword(e.target.value)}
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    placeholder="Enter a strong password"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="setup-confirm"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Confirm Password
-                  </label>
-                  <input
-                    id="setup-confirm"
-                    type="password"
-                    value={setupConfirm}
-                    onChange={(e) => setSetupConfirm(e.target.value)}
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    placeholder="Re-enter password"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-semibold py-2.5 px-4 rounded-lg transition-colors cursor-pointer"
-                >
-                  {submitting ? 'Setting Up Account...' : 'Claim Admin Access & Enter ERP'}
-                </button>
-              </form>
-            </div>
-          ) : (
-            <div className="space-y-5">
-              <div>
-                <h2 className="text-xl font-bold text-slate-900">Sign In to ERP Workspace</h2>
-                <p className="text-sm text-slate-500 mt-1">
-                  Enter your assigned username and password stored in this browser.
-                </p>
-              </div>
-
-              {displayedError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs sm:text-sm text-rose-800 font-medium"
-                >
-                  {displayedError}
-                </div>
-              )}
-
-              <form onSubmit={handleLoginSubmit} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="login-username"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Username
-                  </label>
-                  <input
-                    id="login-username"
-                    type="text"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    required
-                    autoComplete="username"
-                    placeholder="e.g. admin"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="login-password"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Password
-                  </label>
-                  <input
-                    id="login-password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                    autoComplete="current-password"
-                    placeholder="Enter your password"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-semibold py-2.5 px-4 rounded-lg transition-colors cursor-pointer"
-                >
-                  {submitting ? 'Signing In...' : 'Sign In'}
-                </button>
-              </form>
-            </div>
-          )}
-        </div>
+          <p className="text-xs text-slate-600 border-t border-slate-200 pt-4">
+            {initialized
+              ? 'Forgotten the password? Whoever manages the logins can set a new one under User Access.'
+              : 'Your data stays in this browser on this device. Already using the portal on another device? Create a login here, then bring your data over with a backup file (menu, Backup & data).'}
+          </p>
+        </main>
       </div>
     </div>
   );

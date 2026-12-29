@@ -264,7 +264,7 @@ export function createCustomerOrder(
       id: orderId,
       warn: missing.length > 0,
       message: missing.length > 0
-        ? `Order ${orderId} created, but ${missing.map((m) => m.productName).join(', ')} has no approved BOM. Materials are not in the estimate.`
+        ? `Order ${orderId} created, but ${missing.map((m) => m.productName).join(', ')} has no approved material list. Materials are missing in the estimate.`
         : `Order ${orderId} created. Its cost estimate is ready to review.`,
     };
   });

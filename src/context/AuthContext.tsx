@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { AuthUser, UserRole } from '../types/erp';
+import { STORAGE_FULL } from '../utils/storage';
 
 const USERS_STORAGE_KEY = 'skp_auth_users_v1';
 const SESSION_STORAGE_KEY = 'skp_auth_session_v1';
@@ -35,6 +36,8 @@ interface AuthContextValue {
     role: UserRole;
     shift: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  /** A new password, for the own account or, by an Admin, for another one. */
+  setUserPassword: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   deleteUserAccount: (username: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -150,8 +153,14 @@ function loadUsersFromStorage(): StoredUserRecord[] {
   }
 }
 
-function saveUsersToStorage(users: StoredUserRecord[]): void {
-  localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
+/** False if the browser refuses, for example because its storage is full. Nothing has changed then. */
+function saveUsersToStorage(users: StoredUserRecord[]): boolean {
+  try {
+    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function loadSessionFromStorage(): StoredSession | null {
@@ -168,8 +177,12 @@ function loadSessionFromStorage(): StoredSession | null {
 function saveSessionToStorage(session: StoredSession | null): void {
   if (!session) {
     localStorage.removeItem(SESSION_STORAGE_KEY);
-  } else {
+    return;
+  }
+  try {
     localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // The login works all the same. It only has to be entered again after the page is loaded anew.
   }
 }
 
@@ -217,7 +230,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const username = normalizeUsername(input.username || 'admin');
-      const displayName = input.displayName.trim().slice(0, 60) || 'Parth Javiya';
+      const displayName = input.displayName.trim().slice(0, 60) || username;
       const password = input.password || '';
 
       if (!isValidUsername(username)) {
@@ -227,7 +240,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
       if (password.length < 6 || password.length > 128) {
-        setAuthError('Admin password must be between 6 and 128 characters.');
+        setAuthError('The password needs at least 6 characters, and at most 128.');
         return false;
       }
 
@@ -247,7 +260,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
 
       const nextUsers = [adminRecord, ...users];
-      saveUsersToStorage(nextUsers);
+      if (!saveUsersToStorage(nextUsers)) {
+        setAuthError('The login could not be saved, because this browser stores nothing. Its storage is full or switched off. Try a normal window instead of a private one, or another browser.');
+        return false;
+      }
       saveSessionToStorage({ username, signedInAt: Date.now() });
 
       setInitialized(true);
@@ -321,7 +337,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Full name is required.' };
       }
       if (password.length < 6 || password.length > 128) {
-        return { ok: false, error: 'Password must be between 6 and 128 characters.' };
+        return { ok: false, error: 'The password needs at least 6 characters, and at most 128.' };
       }
 
       const users = loadUsersFromStorage();
@@ -344,8 +360,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isPrimaryAdmin: false,
       };
 
-      saveUsersToStorage([...users, newRecord]);
-      return { ok: true };
+      return saveUsersToStorage([...users, newRecord]) ? { ok: true } : { ok: false, error: STORAGE_FULL };
+    },
+    [user]
+  );
+
+  const setUserPassword = useCallback(
+    async (targetUsername: string, password: string) => {
+      if (!user || (user.role !== 'Admin' && user.role !== 'Super Admin')) {
+        return { ok: false, error: 'Admin access is required.' };
+      }
+      if (password.length < 6 || password.length > 128) {
+        return { ok: false, error: 'The password needs at least 6 characters, and at most 128.' };
+      }
+      const salt = generateSaltHex();
+      const passwordHash = await hashPasswordWithSalt(password, salt);
+      const users = loadUsersFromStorage();
+      const target = users.find((u) => u.username === normalizeUsername(targetUsername));
+      if (!target) return { ok: false, error: 'User account not found.' };
+      if (target.isPrimaryAdmin && target.username !== user.username) {
+        return { ok: false, error: 'Only the owner of the main account can change its password.' };
+      }
+      const saved = saveUsersToStorage(users.map((u) => (u === target ? { ...u, salt, passwordHash } : u)));
+      return saved ? { ok: true } : { ok: false, error: STORAGE_FULL };
     },
     [user]
   );
@@ -368,8 +405,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      saveUsersToStorage(users.filter((u) => u.username !== normalized));
-      return { ok: true };
+      return saveUsersToStorage(users.filter((u) => u.username !== normalized)) ? { ok: true } : { ok: false, error: STORAGE_FULL };
     },
     [user]
   );
@@ -386,6 +422,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       fetchUsers,
       createUserAccount,
+      setUserPassword,
       deleteUserAccount,
     }),
     [
@@ -399,6 +436,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       fetchUsers,
       createUserAccount,
+      setUserPassword,
       deleteUserAccount,
     ]
   );

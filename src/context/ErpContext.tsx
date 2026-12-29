@@ -11,7 +11,6 @@ import {
   Employee,
   ErpPersistentState,
   ErpTab,
-  MesSubTab,
   OperationDef,
   OrderDocument,
   OrderEstimate,
@@ -26,11 +25,14 @@ import {
   UserRole,
   WorkOrderStatus,
 } from '../types/erp';
+import { dropAllDrafts } from '../utils/drafts';
 import { auditLotReconciliation } from '../utils/lotEngine';
 import { createSeededState, isValidErpState, upgradeState } from '../utils/migrations';
 import { ErpPermission, getAllowedTabsForRole, hasPermission } from '../utils/permissions';
 import { ErpStore, RESET_BACKUP_KEY, REVISION_KEY } from '../utils/storage';
+import { isSamePage, parseHash, toHash, View } from '../utils/route';
 import { refreshToday } from '../utils/today';
+import { getNewNextStep, targetFor } from '../utils/workflow';
 import { useAuth } from './AuthContext';
 
 export type { CreateCustomerOrderInput, OrderLineInput } from '../actions/orders';
@@ -42,7 +44,6 @@ export type {
 } from '../actions/production';
 export type { RecordDispatchInput, RecordPackagingInput, RecordQcInput, ReversibleKind } from '../actions/fulfilment';
 
-const TAB_STORAGE_KEY = 'sky_king_packing_tab_v1';
 const SELECTION_KEY = 'sky_king_packing_selection_v1';
 const DOUBLE_CLICK_MS = 1500;
 
@@ -62,19 +63,6 @@ const pickSelection = (s: ErpPersistentState): Selection => ({
   selectedOrderId: s.selectedOrderId,
 });
 
-const VALID_TABS: ErpTab[] = [
-  'dashboard', 'orders', 'estimation', 'mes', 'products', 'materials', 'procurement', 'workforce', 'machines-costing', 'reports', 'access',
-];
-
-function loadStoredTab(): ErpTab {
-  try {
-    const saved = localStorage.getItem(TAB_STORAGE_KEY) as ErpTab | null;
-    return saved && VALID_TABS.includes(saved) ? saved : 'dashboard';
-  } catch {
-    return 'dashboard';
-  }
-}
-
 function loadSelection(data: ErpPersistentState): Selection {
   const base = pickSelection(data);
   try {
@@ -82,6 +70,22 @@ function loadSelection(data: ErpPersistentState): Selection {
   } catch {
     return base;
   }
+}
+
+/** The screen that the address asks for, as far as this role may open it and this browser has its data. */
+function viewFromAddress(data: ErpPersistentState, role: UserRole): { view: View; missing?: string } {
+  const wanted = parseHash(window.location.hash);
+  if (!wanted || !getAllowedTabsForRole(role).includes(wanted.tab)) return { view: { tab: 'dashboard' } };
+  const { tab, id } = wanted;
+  const known =
+    !id ||
+    (tab === 'mes' ? data.workOrders.some((w) => w.woNumber === id) : tab === 'products' ? data.items.some((i) => i.code === id) : data.customerOrders.some((o) => o.orderId === id));
+  return known ? { view: wanted } : { view: { tab }, missing: id };
+}
+
+/** Returns to the place in a list where the user left it. */
+function scrollBackTo(top?: number) {
+  if (top) requestAnimationFrame(() => window.scrollTo(0, top));
 }
 
 const clock = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -109,15 +113,13 @@ function useErpValue() {
   actorRef.current = { name: actorName, role: actorRole };
   const lastAction = useRef<{ key: string; at: number } | null>(null);
 
-  const [activeTab, setActiveTabState] = useState<ErpTab>(loadStoredTab);
-  const [mesSubTab, setMesSubTab] = useState<MesSubTab>('wip-matrix');
+  /** The screen on show. It always matches the address, so Back, refresh and bookmarks work. */
+  const [view, setView] = useState<View>(() => viewFromAddress(store.get(), actorRole).view);
+  const viewRef = useRef(view);
+  /** The order list as it was last shown, to go back to from an order. */
+  const lastList = useRef<{ view: View; top: number }>({ view: { tab: 'orders' }, top: 0 });
   const [isNewOrderModalOpen, setIsNewOrderModalOpen] = useState(false);
   const [moveModalTarget, setMoveModalTarget] = useState<{ woNumber: string; lotId?: string } | null>(null);
-  /** Section of the order page to show when it opens. */
-  const [orderTab, setOrderTab] = useState<string>('overview');
-  const [isOrderOpen, setIsOrderOpen] = useState(false);
-  /** Order statuses shown in the order list; empty means all. */
-  const [orderFilter, setOrderFilter] = useState<string[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [lastSavedAt, setLastSavedAt] = useState<string>(clock);
 
@@ -125,10 +127,10 @@ function useErpValue() {
 
   const dismissToast = useCallback((id: string) => setToasts((prev) => prev.filter((t) => t.id !== id)), []);
   const addToast = useCallback(
-    (message: string, type: ToastMessage['type'] = 'info') => {
+    (message: string, type: ToastMessage['type'] = 'info', next?: ToastMessage['next']) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, message, type }]);
-      setTimeout(() => dismissToast(id), type === 'error' || type === 'warn' ? 7000 : 4200);
+      setToasts((prev) => [...prev.slice(-3), { id, message, type, next }]);
+      setTimeout(() => dismissToast(id), type === 'error' || type === 'warn' ? 12000 : next ? 9000 : 5000);
     },
     [dismissToast]
   );
@@ -146,6 +148,8 @@ function useErpValue() {
 
   useEffect(() => {
     if (store.notice) addToast(store.notice, 'warn');
+    // The data exists only in this browser: ask it not to clear the data when the disk gets full.
+    navigator.storage?.persist?.().catch(() => {});
     // Save the first or upgraded copy, so that every tab starts from the same data.
     if (!localStorage.getItem(REVISION_KEY)) {
       const res = store.commit({ ...store.get() });
@@ -157,6 +161,36 @@ function useErpValue() {
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [store, addToast]);
+
+  const canOpen = useCallback((tab: ErpTab) => getAllowedTabsForRole(actorRole).includes(tab), [actorRole]);
+
+  /** Opens a screen. The order or work order in it becomes the selected one. */
+  const show = useCallback(
+    (next: View, history: 'push' | 'replace' = 'push') => {
+      if (!canOpen(next.tab)) {
+        addToast('Your role has no access to that page.', 'warn');
+        return;
+      }
+      const here = viewRef.current;
+      const newPage = !isSamePage(here, next);
+      const address = toHash(next);
+      if (address !== window.location.hash) {
+        if (newPage && history === 'push') {
+          window.history.replaceState({ top: window.scrollY }, '');
+          window.history.pushState(null, '', address);
+        } else {
+          window.history.replaceState(null, '', address);
+        }
+      }
+      if (next.id && next.tab === 'mes') select({ selectedWoId: next.id });
+      else if (next.id && next.tab !== 'products') select({ selectedOrderId: next.id });
+      if (here.tab === 'orders' && !here.id) lastList.current = { view: here, top: window.scrollY };
+      if (newPage) window.scrollTo?.(0, 0);
+      viewRef.current = next;
+      setView(next);
+    },
+    [canOpen, addToast, select]
+  );
 
   /** The only way business data changes: permission, duplicate check, newest data, action, save, show. */
   const run = useCallback(
@@ -172,7 +206,7 @@ function useErpValue() {
       };
       const actor = actorRef.current;
       if (![permission].flat().some((p) => hasPermission(actor.role, p))) {
-        return refuse(`Permission denied: your role (${actor.role}) cannot perform this action.`);
+        return refuse(`Your login (${actor.role}) is not allowed to do this. Ask an Admin.`);
       }
       const key = `${name}:${JSON.stringify(payload)}`;
       const now = Date.now();
@@ -200,65 +234,67 @@ function useErpValue() {
       const chosen = pickSelection(res.state);
       if (JSON.stringify(chosen) !== JSON.stringify(selectionRef.current)) select(chosen);
       setLastSavedAt(clock());
-      if (res.message) addToast(res.message, res.warn ? 'warn' : 'success');
+      if (res.message) {
+        // After each step the portal says what comes next, and who does it.
+        const here = viewRef.current;
+        const orderId = res.orderId || (here.tab === 'orders' || here.tab === 'estimation' ? here.id : undefined);
+        const todo = orderId ? getNewNextStep(before, res.state, orderId) : undefined;
+        const target = todo && targetFor(todo, actor.role);
+        addToast(res.message, res.warn ? 'warn' : 'success', todo && { title: todo.title, who: todo.who, open: target && (() => show(target)) });
+      }
       return { ok: true, id: res.id };
     },
-    [store, addToast, select]
+    [store, addToast, select, show]
   );
 
-  const canOpen = useCallback((tab: ErpTab) => getAllowedTabsForRole(actorRole).includes(tab), [actorRole]);
-
-  const setActiveTab = useCallback(
-    (tab: ErpTab) => {
-      if (!canOpen(tab)) {
-        addToast('Your role has no access to that page.', 'warn');
-        return;
-      }
-      setActiveTabState(tab);
-      window.scrollTo?.(0, 0);
-      try {
-        localStorage.setItem(TAB_STORAGE_KEY, tab);
-      } catch {
-        // Losing the last tab is harmless.
-      }
-    },
-    [canOpen, addToast]
-  );
+  useEffect(() => {
+    const follow = () => {
+      const { view: next, missing } = viewFromAddress(store.get(), actorRole);
+      if (missing) addToast(`${missing} is not in the data of this browser.`, 'warn');
+      show(next, 'replace');
+      scrollBackTo(window.history.state?.top);
+    };
+    follow();
+    window.addEventListener('popstate', follow);
+    return () => window.removeEventListener('popstate', follow);
+  }, [store, actorRole, show, addToast]);
 
   const ui = useMemo(
     () => ({
+      show,
+      setActiveTab: (tab: ErpTab) => show({ tab }),
       setSelectedFy: (fy: string) => {
         const first = store.get().workOrders.find((w) => w.fy === fy);
         select({ selectedFy: fy, ...(first ? { selectedWoId: first.woNumber, selectedMaterialWoId: first.woNumber } : {}) });
-        addToast(`Switched financial view to ${fy}.`, 'info');
+        if (viewRef.current.tab === 'mes') show({ tab: 'mes' }, 'replace');
+        addToast(`Now showing ${fy}.`, 'info');
       },
-      setSelectedWoId: (woNumber: string) => select({ selectedWoId: woNumber }),
       setSelectedMaterialWoId: (woNumber: string) => select({ selectedMaterialWoId: woNumber }),
-      setSelectedOrderId: (orderId: string) => select({ selectedOrderId: orderId }),
-      openOrderDetails: (orderId: string, section = 'overview') => {
-        select({ selectedOrderId: orderId });
-        setOrderTab(section);
-        setIsOrderOpen(true);
-        setActiveTab('orders');
+      openOrderDetails: (orderId: string, section = 'overview') => show({ tab: 'orders', id: orderId, section }),
+      openOrderList: (statuses: string[] = []) => show({ tab: 'orders', statuses }),
+      backToOrderList: () => {
+        const { view: list, top } = lastList.current;
+        show(list);
+        scrollBackTo(top);
       },
-      openOrderList: (statuses: string[] = []) => {
-        setOrderFilter(statuses);
-        setIsOrderOpen(false);
-        setActiveTab('orders');
-      },
-      openEstimate: (orderId: string) => {
-        select({ selectedOrderId: orderId });
-        setActiveTab('estimation');
-      },
+      openEstimate: (orderId: string, section?: string) => show({ tab: 'estimation', id: orderId, section }),
+      openMesForWorkOrder: (woNumber: string) => show({ tab: 'mes', id: woNumber }),
       openMoveModal: (woNumber: string, lotId?: string) => setMoveModalTarget({ woNumber, lotId }),
       closeMoveModal: () => setMoveModalTarget(null),
-      openMesForWorkOrder: (woNumber: string) => {
-        select({ selectedWoId: woNumber });
-        setMesSubTab('wip-matrix');
-        setActiveTab('mes');
-      },
     }),
-    [store, select, addToast, setActiveTab]
+    [store, select, addToast, show]
+  );
+
+  /** After all data was replaced, the open record and everything typed so far belong to the old data. */
+  const startOver = useCallback(
+    (res: ActionResult): ActionResult => {
+      if (res.ok) {
+        dropAllDrafts();
+        show({ tab: 'dashboard' });
+      }
+      return res;
+    },
+    [show]
   );
 
   const actions = useMemo(
@@ -292,16 +328,12 @@ function useErpValue() {
         run('usage', ['manage_production', 'manage_inventory'], input, (s, a) => production.logMaterialUsage(s, input, a)),
       recordInventoryOp: (input: inventory.InventoryOpInput) =>
         run('invOp', 'manage_inventory', input, (s, a) => inventory.recordInventoryOp(s, input, a)),
-      restockItem: (itemCode: string, addQty: number) =>
-        run('restock', 'manage_inventory', [itemCode, addQty], (s, a) =>
-          inventory.recordInventoryOp(s, { type: 'Stock In', itemCode, qty: addQty, remarks: 'Quick restock' }, a)
-        ),
       deleteInventoryItem: (itemCode: string) =>
         run('deleteItem', ['manage_products', 'manage_inventory'], itemCode, (s, a) => inventory.deleteInventoryItem(s, itemCode, a)),
 
       // Masters
-      toggleMachineStatus: (machineId: string) =>
-        run('machineStatus', 'manage_production', [machineId, Date.now()], (s, a) => production.toggleMachineStatus(s, machineId, a)),
+      saveMachine: (machine: production.MachineInput) =>
+        run('machine', 'manage_production', machine, (s, a) => production.saveMachine(s, machine, a)),
       upsertItem: (item: inventory.ItemInput) =>
         run('item', ['manage_products', 'manage_inventory'], item, (s, a) => inventory.upsertItem(s, item, a)),
       saveFullProductSetup: (input: inventory.SaveProductSetupInput) => {
@@ -411,8 +443,8 @@ function useErpValue() {
         ),
 
       // Whole data set
-      importErpJson: (rawJson: string): ActionResult => {
-        const res = run('import', 'reset_data', rawJson.length, (s) => {
+      importErpJson: (rawJson: string): ActionResult =>
+        startOver(run('import', 'reset_data', rawJson.length, (s) => {
           let parsed: unknown;
           try {
             parsed = JSON.parse(rawJson);
@@ -422,17 +454,15 @@ function useErpValue() {
           if (!isValidErpState(parsed)) return { ok: false, error: 'This file is not a Sky King ERP backup.' };
           if (!keepCopy(s)) return { ok: false, error: 'Browser storage is too full to keep a copy of the current data. Nothing was imported.' };
           return { ok: true, state: { ...upgradeState(parsed) }, message: 'Backup imported. The previous data is kept in this browser.' };
-        });
-        return res;
-      },
+        })),
       resetErpData: () =>
-        run('reset', 'reset_data', 'reset', (s) =>
+        startOver(run('reset', 'reset_data', 'reset', (s) =>
           keepCopy(s)
             ? { ok: true, state: createSeededState(), message: 'Demo data restored. The previous data is kept in this browser.' }
             : { ok: false, error: 'Browser storage is too full to keep a copy of the current data. Export a backup first.' }
-        ),
+        )),
     }),
-    [run]
+    [run, startOver]
   );
 
   const exportErpJson = useCallback(() => JSON.stringify(store.get(), null, 2), [store]);
@@ -441,14 +471,12 @@ function useErpValue() {
 
   return useMemo(
     () => ({
-      state, activeTab, setActiveTab, mesSubTab, setMesSubTab, isNewOrderModalOpen, setIsNewOrderModalOpen, moveModalTarget,
-      orderTab, setOrderTab, isOrderOpen, setIsOrderOpen, orderFilter, setOrderFilter, toasts, addToast, dismissToast, reconciliationAudit, lastSavedAt, exportErpJson, can, canOpen,
+      state, view, isNewOrderModalOpen, setIsNewOrderModalOpen, moveModalTarget, toasts, addToast, dismissToast, reconciliationAudit, lastSavedAt, exportErpJson, can, canOpen,
       ...ui,
       ...actions,
     }),
     [
-      state, activeTab, setActiveTab, mesSubTab, isNewOrderModalOpen, moveModalTarget, orderTab, isOrderOpen, orderFilter, toasts, addToast, dismissToast,
-      reconciliationAudit, lastSavedAt, exportErpJson, can, canOpen, ui, actions,
+      state, view, isNewOrderModalOpen, moveModalTarget, toasts, addToast, dismissToast, reconciliationAudit, lastSavedAt, exportErpJson, can, canOpen, ui, actions,
     ]
   );
 }

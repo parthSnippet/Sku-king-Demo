@@ -6,13 +6,13 @@ import { approveBom, cancelPurchaseOrder, createPurchaseOrder, receivePurchaseOr
 import { addOrderPayment, cancelOrder, closeOrder, deleteCustomer, deleteCustomerOrder, saveCustomer, shortCloseOrder } from '../src/actions/orders';
 import {
   addLabourEntry, addMachineUsageLog, addOrderExpense, executeLotMove, issueMaterial, logMaterialUsage, recordOperationProgress,
-  releaseOrderToProduction, returnMaterial,
+  releaseOrderToProduction, returnMaterial, saveMachine,
 } from '../src/actions/production';
 import { ErpPersistentState } from '../src/types/erp';
 import { buildOrderBomSnapshot } from '../src/utils/erpTransactions';
 import { calculateOrderCostBreakdown } from '../src/utils/costingEngine';
 import { buildEstimatedVsActualComparison, computeEstimateSummary, computeOrderStageMeters } from '../src/utils/estimationEngine';
-import { computeThreeBucketStock } from '../src/utils/lotEngine';
+import { computeThreeBucketStock, getLatestBomForItem, getWaitingBom } from '../src/utils/lotEngine';
 import { createSeededState, upgradeState } from '../src/utils/migrations';
 import { getMaterialPositions, getSaleableOutput, isLowStock } from '../src/utils/orderProgress';
 import { hasPermission } from '../src/utils/permissions';
@@ -367,6 +367,7 @@ test('19b. orders of the old app keep their real progress and can be finished', 
     const o = order(old, ID);
     delete o.shortClosedQty;
     delete o.inspectedOutsideLots;
+    delete o.inspectedLineScrap;
     o.statusHistory = o.statusHistory.filter((h) => h.status !== 'Delivered');
     change(old, o);
     return upgradeState(old);
@@ -459,6 +460,12 @@ test('20. earlier demo data keeps its figures', () => {
   assert.ok(s.workOrders.length >= 4);
 });
 
+test('units scrapped on the line are not counted a second time by the inspection', () => {
+  const s = createSeededState();
+  const p = prog(s, 'ORD-2026-0001');
+  assert.deepEqual([p.producedQty, p.acceptedQty, p.rejectedQty + p.processRejectedQty], [100, 95, 5]);
+});
+
 test('BOM: approved versions are not overwritten, running orders keep their snapshot, loops are refused', () => {
   const s0 = createSeededState();
   const { state, id } = newFanOrder(s0, 10);
@@ -548,6 +555,102 @@ test('a supplier name is saved once', () => {
   ok(saveOperationsList(s, s.operations, admin));
   rejected(saveOperationsList(s, [...s.operations, { ...s.operations[0], name: 'Second' }], admin), /used twice/);
   ok(upsertSupplier(s, { ...rec, name: 'New Supplier' }, admin));
+  const old = s.suppliers.find((x) => s.items.some((i) => i.supplier === x.name))!;
+  const supplied = s.items.filter((i) => i.supplier === old.name).map((i) => i.code);
+  const renamed = ok(upsertSupplier(s, { ...old, name: 'Renamed Supplier' }, admin));
+  assert.deepEqual(renamed.items.filter((i) => i.supplier === 'Renamed Supplier').map((i) => i.code), supplied);
+});
+
+test('machines are added and changed, each name once', () => {
+  const s = createSeededState();
+  const input = { name: 'Lathe 2', category: 'Turning', speed: '', capacity: '', status: 'Idle' as const, powerKw: 5, hourlyCost: 300, nextMaintenance: TODAY_ISO };
+  const saved = saveMachine(s, input, admin);
+  const id = (saved as { id: string }).id;
+  let next = ok(saved);
+  assert.equal(next.machines.length, s.machines.length + 1);
+  rejected(saveMachine(next, { ...input, name: ' lathe 2 ' }, admin), /already exists/);
+  rejected(saveMachine(next, { ...input, name: 'Lathe 3', hourlyCost: -1 }, admin), /Cost per hour/);
+  rejected(saveMachine(next, { ...input, id: 'no-such-machine' }, admin), /not found/);
+  next = ok(saveMachine(next, { ...input, id, status: 'Maintenance' }, admin));
+  assert.equal(next.machines.length, s.machines.length + 1);
+  assert.equal(next.machines.find((m) => m.id === id)!.status, 'Maintenance');
+  assert.equal(next.auditLogs[0].action, 'MACHINE_STATUS');
+});
+
+test('a changed material list of a product becomes a new version', () => {
+  const s = createSeededState();
+  const fan = item(s, 'FAN-FG-001');
+  const current = s.boms.find((b) => b.parentItemCode === fan.code)!;
+  const lines = current.lines.map(({ childItemCode, qtyPer, scrapPct }) => ({ childItemCode, qtyPer, scrapPct }));
+  const setup = (bomLines: typeof lines, mayApprove: boolean) => saveFullProductSetup(s, { item: fan, bomLines, routingSteps: s.routings[fan.code] }, admin, mayApprove);
+  assert.equal(ok(setup(lines, true)).boms.length, s.boms.length);
+  rejected(setup(lines.map((l, i) => (i === 0 ? { ...l, qtyPer: 0 } : l)), true), /Enter how much/);
+  const changed = lines.map((l, i) => (i === 0 ? { ...l, qtyPer: l.qtyPer + 1 } : l));
+  const inUse = (state: typeof s) => getLatestBomForItem(fan.code, state.boms)!.lines[0].qtyPer;
+  assert.equal(inUse(ok(setup(changed, true))), changed[0].qtyPer);
+  const waiting = ok(setup(changed, false));
+  assert.equal(inUse(waiting), lines[0].qtyPer);
+  assert.equal(waiting.boms.filter((b) => b.status === 'Draft').length, 1);
+});
+
+test('a change of a material list goes on from the version that waits for approval', () => {
+  const linesOf = (b: { lines: Array<{ childItemCode: string; qtyPer: number; scrapPct: number }> }) => b.lines.map(({ childItemCode, qtyPer, scrapPct }) => ({ childItemCode, qtyPer, scrapPct }));
+  const save = (s: ErpPersistentState, code: string, bomLines: ReturnType<typeof linesOf>, mayApprove: boolean, more = {}) =>
+    ok(saveFullProductSetup(s, { item: { ...item(s, code), ...more }, bomLines, routingSteps: s.routings[code] || [] }, admin, mayApprove));
+  const drafts = (s: ErpPersistentState, code: string) => s.boms.filter((b) => b.parentItemCode === code && b.status === 'Draft');
+  const more = (lines: ReturnType<typeof linesOf>, index: number) => lines.map((l, i) => (i === index ? { ...l, qtyPer: l.qtyPer + 1 } : l));
+
+  const seed = createSeededState();
+  const FAN = 'FAN-FG-001';
+  const inUse = getLatestBomForItem(FAN, seed.boms)!;
+  let s = save(seed, FAN, more(linesOf(inUse), 0), false);
+  const waiting = getWaitingBom(FAN, s.boms)!;
+  assert.deepEqual(drafts(s, FAN), [waiting]);
+
+  // Only the price is new: no second version, and the waiting one is not approved by the way.
+  const priced = save(s, FAN, linesOf(waiting), true, { sellingPrice: 1600 });
+  assert.equal(item(priced, FAN).sellingPrice, 1600);
+  assert.deepEqual(priced.boms, s.boms);
+
+  // The second change keeps the first one, in the same version.
+  s = save(s, FAN, more(linesOf(waiting), 1), false);
+  assert.deepEqual(drafts(s, FAN).map((b) => b.bomCode), [waiting.bomCode]);
+  assert.deepEqual(linesOf(drafts(s, FAN)[0]), more(more(linesOf(inUse), 0), 1));
+  assert.deepEqual(drafts(s, FAN)[0].lines.map((l) => [l.recoverablePct, l.rounding]), inUse.lines.map((l) => [l.recoverablePct, l.rounding]));
+  assert.equal(getLatestBomForItem(FAN, s.boms)!.bomCode, inUse.bomCode);
+
+  // Whoever may approve puts it in use with the change.
+  s = save(s, FAN, more(linesOf(drafts(s, FAN)[0]), 0), true);
+  assert.equal(drafts(s, FAN).length, 0);
+  assert.equal(getLatestBomForItem(FAN, s.boms)!.bomCode, waiting.bomCode);
+
+  // The first list of a new product waits as well. It can be found and changed.
+  const NEW = 'FAN-FG-900';
+  s = ok(saveFullProductSetup(seed, { isNew: true, item: { ...item(seed, FAN), code: NEW, name: 'New fan', stockFree: 0 }, bomLines: linesOf(inUse), routingSteps: [] }, admin, false));
+  assert.equal(getLatestBomForItem(NEW, s.boms), undefined);
+  assert.deepEqual(linesOf(getWaitingBom(NEW, s.boms)!), linesOf(inUse));
+  s = save(s, NEW, more(linesOf(inUse), 0), false);
+  assert.deepEqual([s.boms.filter((b) => b.parentItemCode === NEW).length, linesOf(getWaitingBom(NEW, s.boms)!)[0].qtyPer], [1, inUse.lines[0].qtyPer + 1]);
+});
+
+test('scrap on the line shows, also on an order with inspections from the old app', () => {
+  const p = inProduction(100);
+  const scrap = (s: ErpPersistentState, rejectedQty: number) => {
+    const first = [...s.workOrders.find((w) => w.woNumber === p.wo)!.routing].sort((a, b) => a.seqNo - b.seqNo)[0];
+    return ok(recordOperationProgress(s, { woNumber: p.wo, opSeq: first.seqNo, okQty: 10, rejectedQty, reworkQty: 0, operator: 'Op', remarks: 'cut wrong' }, admin));
+  };
+  const withOld = (s: ErpPersistentState, more: Partial<ErpPersistentState['customerOrders'][number]>): ErpPersistentState =>
+    ({ ...s, customerOrders: s.customerOrders.map((o) => (o.orderId === p.id ? { ...o, ...more } : o)) });
+  const FAN = 'FAN-FG-001';
+  // 20 units were inspected without any lot, and none of them was line scrap.
+  assert.equal(prog(scrap(withOld(p.state, { inspectedOutsideLots: { [FAN]: 20 }, inspectedLineScrap: { [FAN]: 0 } }), 3), p.id).processRejectedQty, 3);
+  // Upgraded before that was noted: nothing was rejected in an inspection, so nothing can be counted twice.
+  assert.equal(prog(scrap(withOld(p.state, { inspectedOutsideLots: { [FAN]: 20 } }), 3), p.id).processRejectedQty, 3);
+  // Two of the three are on the inspection report already.
+  assert.equal(prog(scrap(withOld(p.state, { inspectedOutsideLots: { [FAN]: 20 }, inspectedLineScrap: { [FAN]: 2 } }), 3), p.id).processRejectedQty, 1);
+  // The demo order of the old app: 95 good and 5 scrapped on the line, which the inspection counted as rejected.
+  const old = order(createSeededState(), 'ORD-2026-0001');
+  assert.deepEqual([old.inspectedOutsideLots, old.inspectedLineScrap], [{ 'MTR-FG-001': 5 }, { 'MTR-FG-001': 5 }]);
 });
 
 test('a new product cannot overwrite one that has the same code', () => {

@@ -12,7 +12,7 @@ import {
   RoutingStep,
   Uom,
 } from '../types/erp';
-import { formatINR } from '../data/initialErpData';
+import { formatDateDDMMMYYYY, formatDateTime, formatINR } from '../data/initialErpData';
 import {
   DEFAULT_TARIFF_PER_KWH,
   OrderCostBreakdown,
@@ -177,7 +177,7 @@ export function buildSchedule(
       for (const b of taken) {
         if (toLocalStamp(start) < b.end && toLocalStamp(end) > b.start) {
           if (b.orderId) {
-            conflicts.push(`${mc.opName}: ${mc.machineName} is booked for ${b.orderId} until ${b.end.replace('T', ' ')}; moved after it.`);
+            conflicts.push(`${mc.opName}: ${mc.machineName} is booked for ${b.orderId} until ${formatDateTime(b.end)}; moved after it.`);
           }
           start = nextWorkingMoment(new Date(b.end), hoursPerDay);
           end = addWorkingHours(start, hours, hoursPerDay);
@@ -219,7 +219,7 @@ export function buildSchedule(
     }
   }
   if (peak > active) {
-    conflicts.push(`${peak} people are needed at ${peakAt.replace('T', ' ')}, but only ${active} employees are active.`);
+    conflicts.push(`${peak} people are needed on ${formatDateTime(peakAt)}, but only ${active} employees are active.`);
   }
 
   const last = operations.reduce((m, o) => (o.end > m ? o.end : m), toLocalStamp(origin));
@@ -726,13 +726,13 @@ export function buildEstimatedVsActualComparison(
     alerts.push({
       level: 'error',
       title: 'Production Delay',
-      detail: `Delivery was due on ${order.expectedDeliveryDate} and the order is not dispatched yet.`,
+      detail: `Delivery was due on ${formatDateDDMMMYYYY(order.expectedDeliveryDate)} and the order is not dispatched yet.`,
     });
   } else if (!finished && summary.completionDate > order.expectedDeliveryDate) {
     alerts.push({
       level: 'warn',
       title: 'Production Delay Risk',
-      detail: `Planned completion (${summary.completionDate}) is after the delivery date (${order.expectedDeliveryDate}).`,
+      detail: `Planned completion (${formatDateDDMMMYYYY(summary.completionDate)}) is after the delivery date (${formatDateDDMMMYYYY(order.expectedDeliveryDate)}).`,
     });
   }
   if (order.status !== 'Cancelled' && summary.expectedProfit - breakdown.netProfit > 1) {
@@ -779,7 +779,7 @@ export function computeOrderStageMeters(
     {
       label: 'Material Procurement',
       pct: missing <= 0 ? (positions.length > 0 ? 100 : 0) : pct(received, received + missing),
-      detail: shortCount > 0 ? `${shortCount} material(s) short` : 'No shortage',
+      detail: shortCount > 0 ? `${shortCount} ${shortCount === 1 ? 'material' : 'materials'} short` : 'No shortage',
     },
     { label: 'Material Readiness', pct: pct(secured, planned), detail: 'Reserved or issued, by value' },
     { label: 'Production Completion', pct: pct(progress.producedQty, target), detail: q(progress.producedQty) },

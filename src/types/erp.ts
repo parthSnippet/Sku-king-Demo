@@ -35,8 +35,6 @@ export type ErpTab =
   | 'reports'
   | 'access';
 
-export type MesSubTab = 'wip-matrix' | 'item-master' | 'bom-master' | 'routing-ops';
-
 export type Uom = 'pcs' | 'kg';
 
 export type ItemType = 'finished' | 'part' | 'raw';
@@ -454,6 +452,7 @@ export interface CustomerOrder {
   shortClosedQty?: Record<string, number>; // quantity the customer agreed not to receive
   shortCloseReason?: string;
   inspectedOutsideLots?: Record<string, number>; // inspected in the old app without a finished lot behind them
+  inspectedLineScrap?: Record<string, number>; // how many of those were scrapped on the line
   linkedWoNumbers: string[];
   statusHistory: OrderStatusEvent[];
   payments: OrderPayment[];
@@ -933,6 +932,8 @@ export interface ToastMessage {
   id: string;
   message: string;
   type: 'success' | 'warn' | 'info' | 'error';
+  /** What has to be done after the saved entry. Without `open` it is the work of another role. */
+  next?: { title: string; who: string; open?: () => void };
 }
 
 export interface ErpPersistentState {

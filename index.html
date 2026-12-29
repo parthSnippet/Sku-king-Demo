@@ -3,19 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Sky King Packing — Manufacturing ERP</title>
-    <meta name="description" content="Manufacturing Automation ERP with 10-stage MES pipeline, MRP material planning, wastage tracking, machine monitoring, and browser persistence." />
-    <meta property="og:title" content="Sky King Packing — Manufacturing ERP" />
-    <meta property="og:description" content="Manufacturing Automation ERP with 10-stage MES pipeline, MRP material planning, wastage tracking, machine monitoring, and browser persistence." />
+    <title>Sky King Packing</title>
+    <meta name="description" content="Production portal of Sky King Packing: orders, cost estimates, purchases, production, quality, dispatch and payments in one place." />
+    <meta property="og:title" content="Sky King Packing" />
+    <meta property="og:description" content="Production portal: orders, cost estimates, purchases, production, quality, dispatch and payments in one place." />
     <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <meta name="theme-color" content="#0f172a" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preload" href="/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/plus-jakarta-sans-latin-ext.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <!-- Stands here until the portal has loaded. The second line comes only if that takes unusually long. -->
+      <div class="relative min-h-screen flex items-center justify-center text-sm text-slate-600">
+        <noscript class="absolute inset-x-6 top-6 text-center">The portal needs JavaScript. Please allow it in the settings of this browser.</noscript>
+        <p role="status">Opening the portal...</p>
+        <p class="slow-start absolute inset-x-6 top-[calc(50%+1.5rem)] text-center">This takes longer than usual. Check the internet connection and load the page again.</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -1,1189 +1,493 @@
-import React, { useMemo, useState } from 'react';
-import {
-  ArrowLeftRight,
-  ClipboardCheck,
-  History,
-  PackageCheck,
-  Plus,
-  Recycle,
-  ShoppingCart,
-  Trash2,
-} from 'lucide-react';
-import { CellColorKey } from '../components/CellColorKey';
-import { Allowed } from '../components/ui';
+import { useMemo, useState } from 'react';
+import { Plus, ShoppingCart, Trash2 } from 'lucide-react';
+import { ActionForm, Badge, BarList, Btn, Card, DataTable, FieldDef, inputClass, LinkBtn, Modal, Notice, PageTitle, ReasonButton, Stat, SubTabs } from '../components/ui';
 import { useErp } from '../context/ErpContext';
-import {
-  formatDateDDMMMYYYY,
-  formatINR,
-  formatRate,
-  formatQty,
-} from '../data/initialErpData';
-import { InventoryCategory, InventoryTxnType, Uom } from '../types/erp';
-import { calculateOrderMrp } from '../utils/costingEngine';
+import { formatDateDDMMMYYYY, formatDateTime, formatINR, formatQty, formatRate } from '../data/initialErpData';
+import { InventoryCategory, InventoryTxnType, ItemMaster } from '../types/erp';
 import { canDeleteInventoryItem } from '../utils/erpTransactions';
-import {
-  computeThreeBucketStock,
-  getCellKindStyle,
-  getLatestBomForItem,
-  isOpenWorkOrder,
-  roundByUom,
-} from '../utils/lotEngine';
-import { availableStock, isLowStock, newestTransactions } from '../utils/orderProgress';
+import { computeThreeBucketStock, getLatestBomForItem, isOpenWorkOrder, roundByUom } from '../utils/lotEngine';
+import { availableStock, getMaterialPositions, getOnOrderQty, isLowStock, needsRefill, newestTransactions } from '../utils/orderProgress';
 
-const INVENTORY_CATEGORIES: InventoryCategory[] = [
-  'Raw Materials',
-  'Components',
-  'Work In Progress (WIP)',
-  'Semi-Finished Goods',
-  'Finished Goods',
-  'Packaging Materials',
-  'Consumables',
-  'Rejected Materials',
-  'Scrap',
+const CATEGORIES: InventoryCategory[] = [
+  'Raw Materials', 'Components', 'Work In Progress (WIP)', 'Semi-Finished Goods', 'Finished Goods', 'Packaging Materials', 'Consumables', 'Rejected Materials', 'Scrap',
 ];
 
-const INVENTORY_OP_TYPES: InventoryTxnType[] = [
-  'Stock In',
-  'Stock Out',
-  'Stock Adjustment',
-  'Stock Transfer',
-  'Stock Reservation',
-  'Stock Release',
-  'Scrap Entry',
-  'Reconciliation',
+const ENTRY_TYPES: Array<{ id: InventoryTxnType; label: string }> = [
+  { id: 'Stock In', label: 'Stock In: goods came without a purchase order' },
+  { id: 'Stock Out', label: 'Stock Out: goods left the store' },
+  { id: 'Reconciliation', label: 'Reconciliation: enter the counted stock' },
+  { id: 'Stock Adjustment', label: 'Stock Adjustment: correct by plus or minus' },
+  { id: 'Stock Transfer', label: 'Stock Transfer: move to another warehouse' },
+  { id: 'Stock Reservation', label: 'Stock Reservation: keep for later' },
+  { id: 'Stock Release', label: 'Stock Release: undo a reservation made by hand' },
+  { id: 'Scrap Entry', label: 'Scrap Entry: throw away' },
 ];
 
-export function MaterialsWastagePage() {
-  const {
-    state,
-    setSelectedMaterialWoId,
-    commitMaterialIssue,
-    restockItem,
-    recordInventoryOp,
-    deleteInventoryItem,
-    createPurchaseRequisition,
-    openOrderDetails,
-    can,
-  } = useErp();
+const SCRAP_TYPES = ['Reusable Scrap (Trim Regrind)', 'Reusable Scrap (Granule Regrind)', 'Non-Reusable Scrap'];
+
+const TABS = [
+  { id: 'stock', label: 'Stock' },
+  { id: 'shortages', label: 'Shortages' },
+  { id: 'use', label: 'Material use' },
+  { id: 'wastage', label: 'Wastage' },
+  { id: 'movements', label: 'Stock movements' },
+] as const;
+
+/** A zero says nothing on a small screen, where every value has its own line. */
+const orZero = (qty: number, uom: ItemMaster['uom']) => (qty === 0 ? <span className="phone-hide">0</span> : formatQty(qty, uom));
+/** "OP-01 · Issue to Production (RM Prep)" as "Issue to Production". */
+const stageName = (label: string) => label.replace(/^\S+ · /, '').replace(/ \(.*\)$/, '');
+/** What the factory makes itself is produced, not bought. */
+const isBought = (i: ItemMaster) => i.makeOrBuy === 'buy' || i.type === 'raw';
+
+const itemLabel = (i: ItemMaster) => `${i.name} (${formatQty(i.stockFree, i.uom)} ${i.uom} in store)`;
+
+/** Stock changes that no purchase, production or dispatch entry makes. */
+function StockEntryDialog({ itemCode, onClose }: { itemCode?: string; onClose: () => void }) {
+  const { state, recordInventoryOp } = useErp();
+  const itemOf = (code: string) => state.items.find((i) => i.code === code) || state.items[0];
+  return (
+    <Modal title="New stock entry" onClose={onClose} wide>
+      <ActionForm
+        submitLabel="Save stock entry"
+        onCancel={onClose}
+        fields={(v) => {
+          const type = (v.type || 'Stock In') as InventoryTxnType;
+          const item = itemOf(v.itemCode || itemCode || '');
+          const mustExplain = type === 'Stock Adjustment' || type === 'Reconciliation';
+          const fields: FieldDef[] = [
+            { name: 'type', label: 'What happened?', type: 'select', wide: true, options: ENTRY_TYPES.map((t) => ({ value: t.id, label: t.label })) },
+            { name: 'itemCode', label: 'Item', type: 'select', wide: true, value: itemCode, options: state.items.map((i) => ({ value: i.code, label: `${itemLabel(i)}, ${i.code}` })) },
+            {
+              name: 'qty', type: 'number', required: true,
+              label: `${type === 'Reconciliation' ? 'Counted stock' : type === 'Stock Adjustment' ? 'Plus or minus' : 'Quantity'} (${item?.uom})`,
+              value: type === 'Stock Transfer' ? item?.stockFree : undefined,
+              hint: type === 'Stock Adjustment' ? 'For example -5 to take away 5.' : undefined,
+            },
+          ];
+          if (['Stock In', 'Stock Adjustment', 'Reconciliation'].includes(type)) {
+            fields.push({ name: 'unitCost', label: `Price per ${item?.uom} (₹)`, type: 'number', hint: `Empty means ${formatRate(item?.avgCost || item?.unitRate || 0)}, the average price.` });
+          }
+          if (type === 'Stock Transfer') fields.push({ name: 'warehouse', label: 'To which warehouse?', required: true });
+          fields.push(
+            { name: 'orderId', label: 'Belongs to an order?', type: 'select', options: [{ value: '', label: 'No' }, ...state.customerOrders.map((o) => ({ value: o.orderId, label: `${o.orderId}, ${o.customerName}` }))] },
+            { name: 'remarks', label: mustExplain ? 'Reason' : 'Remarks', required: mustExplain, wide: true }
+          );
+          return fields;
+        }}
+        onSubmit={(v) => {
+          const res = recordInventoryOp({
+            type: v.type as InventoryTxnType,
+            itemCode: v.itemCode,
+            qty: Number(v.qty),
+            unitCost: v.unitCost?.trim() ? Number(v.unitCost) : undefined,
+            warehouse: v.warehouse?.trim() || undefined,
+            orderId: v.orderId || undefined,
+            remarks: v.remarks.trim() || v.type,
+          });
+          if (res.ok) onClose();
+          return res;
+        }}
+      >
+        {(v) => {
+          const item = itemOf(v.itemCode);
+          if (!item) return null;
+          return (
+            <p className="text-sm text-slate-700">
+              Now in store: <strong>{formatQty(item.stockFree, item.uom)} {item.uom}</strong>, of which {formatQty(item.reservedStock || 0, item.uom)} reserved. Place: {item.warehouse}.
+            </p>
+          );
+        }}
+      </ActionForm>
+    </Modal>
+  );
+}
+
+function RequestDialog({ item, onClose }: { item: ItemMaster; onClose: () => void }) {
+  const { state, createPurchaseRequisition } = useErp();
+  const coming = getOnOrderQty(state, undefined, item.code);
+  const suggested = roundByUom(Math.max(item.uom === 'pcs' ? 1 : 0.001, item.minStock * 2 - availableStock(item) - coming), item.uom);
+  return (
+    <Modal title={`Ask for ${item.name}`} onClose={onClose}>
+      <p className="text-sm text-slate-700">Available: {formatQty(availableStock(item), item.uom)} {item.uom}. Minimum: {formatQty(item.minStock, item.uom)} {item.uom}.{coming > 0 && ` On the way: ${formatQty(coming, item.uom)} ${item.uom}.`}</p>
+      <ActionForm
+        columns="sm:grid-cols-2"
+        submitLabel="Request purchase"
+        onCancel={onClose}
+        fields={[
+          { name: 'qty', label: `Quantity (${item.uom})`, type: 'number', required: true, value: suggested },
+          { name: 'remarks', label: 'Remarks', wide: true },
+        ]}
+        onSubmit={(v) => {
+          const res = createPurchaseRequisition({ itemCode: item.code, requestedQty: Number(v.qty), remarks: v.remarks.trim() || 'Stock below the minimum' });
+          if (res.ok) onClose();
+          return res;
+        }}
+      />
+    </Modal>
+  );
+}
+
+function StockSection({ onAdd }: { onAdd: (itemCode: string) => void }) {
+  const { state, can, deleteInventoryItem } = useErp();
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('');
+  const [lowOnly, setLowOnly] = useState(false);
+  const [asking, setAsking] = useState<ItemMaster | null>(null);
   const mayStock = can('manage_inventory');
   const mayDelete = mayStock || can('manage_products');
   const mayRequest = mayStock || can('manage_procurement') || can('manage_production') || can('manage_estimates');
 
-  const [invView, setInvView] = useState<'overview' | 'operations' | 'mrp'>('overview');
-  const [bucketFilter, setBucketFilter] = useState<'ALL' | 'raw' | 'part' | 'finished'>('ALL');
-  const [categoryFilter, setCategoryFilter] = useState<'ALL' | InventoryCategory>('ALL');
-  const [restockInputs, setRestockInputs] = useState<Record<string, number>>({});
-
-  // Inventory Operations Form State
-  const [opType, setOpType] = useState<InventoryTxnType>('Stock In');
-  const [opItemCode, setOpItemCode] = useState(state.items[0]?.code || 'SKP-RM-00001');
-  const [opQty, setOpQty] = useState<number>(10);
-  const [opUnitCost, setOpUnitCost] = useState<string>('');
-  const [opWarehouse, setOpWarehouse] = useState<string>('Raw Material Store');
-  const [opOrderId, setOpOrderId] = useState<string>('');
-  const [opRemarks, setOpRemarks] = useState<string>('');
-  const [txnSearch, setTxnSearch] = useState<string>('');
-
-  // Scope Work Order selector to selectedFy (with fallback to all if FY empty)
-  const fyWorkOrders = useMemo(() => {
-    const list = state.workOrders.filter((w) => w.fy === state.selectedFy && isOpenWorkOrder(w));
-    return list.length > 0 ? list : state.workOrders;
-  }, [state.workOrders, state.selectedFy]);
-
-  const targetWo = useMemo(
-    () =>
-      fyWorkOrders.find((w) => w.woNumber === state.selectedMaterialWoId) ||
-      fyWorkOrders[0] ||
-      state.workOrders[0],
-    [fyWorkOrders, state.selectedMaterialWoId, state.workOrders]
-  );
-
-  const issuableItems = useMemo(
-    () => state.items.filter((i) => i.type === 'raw' || i.type === 'part'),
-    [state.items]
-  );
-
-  const [selectedItemCode, setSelectedItemCode] = useState(
-    issuableItems[0]?.code || 'SKP-RM-00001'
-  );
-  const [openingQty, setOpeningQty] = useState<number>(0);
-  const [additionalQty, setAdditionalQty] = useState<number>(0);
-  const [returnedQty, setReturnedQty] = useState<number>(0);
-  const [wastageQty, setWastageQty] = useState<number>(0);
-  const [scrapType, setScrapType] = useState('Reusable Scrap (Trim Regrind)');
-
-  const selectedItem = useMemo(
-    () => state.items.find((i) => i.code === selectedItemCode) || issuableItems[0],
-    [state.items, selectedItemCode, issuableItems]
-  );
-
-  // Three-bucket stock calculation
-  const stockBuckets = useMemo(
-    () =>
-      computeThreeBucketStock(
-        state.items,
-        state.workOrders,
-        state.jobLots,
-        state.operations
-      ).filter((row) => {
-        if (bucketFilter !== 'ALL' && row.item.type !== bucketFilter) return false;
-        if (categoryFilter !== 'ALL') {
-          const itemCat =
-            row.item.category ||
-            (row.item.type === 'raw'
-              ? 'Raw Materials'
-              : row.item.type === 'part'
-              ? 'Components'
-              : 'Finished Goods');
-          if (itemCat !== categoryFilter) return false;
-        }
-        return true;
-      }),
-    [state.items, state.workOrders, state.jobLots, state.operations, bucketFilter, categoryFilter]
-  );
-
-  // Live MRP Shortage Report across open Customer Orders
-  const mrpRows = useMemo(() => {
-    const closed = new Set(['Delivered', 'Closed', 'Cancelled']);
-    const list: Array<{
-      orderId: string;
-      customerName: string;
-      status: string;
-      itemCode: string;
-      itemName: string;
-      uom: Uom;
-      totalRequired: number;
-      availableStock: number;
-      reservedStock: number;
-      shortageQty: number;
-      estCost: number;
-    }> = [];
-    for (const o of state.customerOrders) {
-      if (closed.has(o.status)) continue;
-      const calc = calculateOrderMrp(o, state);
-      for (const row of calc) {
-        list.push({
-          orderId: o.orderId,
-          customerName: o.customerName,
-          status: o.status,
-          itemCode: row.childItemCode,
-          itemName: row.itemName,
-          uom: row.uom,
-          totalRequired: row.requiredQty,
-          availableStock: row.availableStock,
-          reservedStock: row.reservedOtherOrders,
-          shortageQty: row.shortageQty,
-          estCost: row.expectedProcurementCost,
-        });
-      }
-    }
-    return list;
-  }, [state]);
-
-  const filteredTxns = useMemo(() => {
-    const q = txnSearch.trim().toLowerCase();
-    return newestTransactions(state)
-      .filter((t) => {
-        if (!q) return true;
-        const itemName = state.items.find((i) => i.code === t.itemCode)?.name || '';
-        return (
-          t.id.toLowerCase().includes(q) ||
-          t.itemCode.toLowerCase().includes(q) ||
-          itemName.toLowerCase().includes(q) ||
-          t.type.toLowerCase().includes(q) ||
-          (t.orderId || '').toLowerCase().includes(q) ||
-          t.remarks.toLowerCase().includes(q)
-        );
-      });
-  }, [state, txnSearch]);
-
-  // Material consumption preview (Bug 5 fix: deduct consumed ONCE)
-  const preview = useMemo(() => {
-    const uom = selectedItem?.uom || 'kg';
-    const consumed = roundByUom(
-      Math.max(0, (openingQty || 0) + (additionalQty || 0) - (returnedQty || 0)),
-      uom
-    );
-    const currentFree = selectedItem ? selectedItem.stockFree : 0;
-    const projectedFree = roundByUom(Math.max(0, currentFree - consumed), uom);
-
-    const bom = targetWo
-      ? getLatestBomForItem(targetWo.productCode, state.boms, targetWo.createdAt)
-      : undefined;
-    const bomLine = bom?.lines.find((l) => l.childItemCode === selectedItem?.code);
-    const stdBomNeed =
-      bomLine && targetWo
-        ? roundByUom(targetWo.requiredQty * bomLine.qtyPer, uom)
-        : 0;
-    const variance = stdBomNeed > 0 ? roundByUom(consumed - stdBomNeed, uom) : 0;
-
-    return {
-      uom,
-      consumed,
-      currentFree,
-      projectedFree,
-      stdBomNeed,
-      variance,
-      wastageCost: Math.round((wastageQty || 0) * (selectedItem?.unitRate || 0)),
-    };
-  }, [selectedItem, openingQty, additionalQty, returnedQty, wastageQty, targetWo, state.boms]);
-
-  const fyMaterialIssues = useMemo(
-    () => state.materialIssues.filter((m) => m.fy === state.selectedFy),
-    [state.materialIssues, state.selectedFy]
-  );
-
-  const fyWastageLogs = useMemo(
-    () => state.wastageLogs.filter((w) => w.fy === state.selectedFy),
-    [state.wastageLogs, state.selectedFy]
-  );
-
-  const wastageSummary = useMemo(() => {
-    const pcsTotal = fyWastageLogs
-      .filter((w) => w.uom === 'pcs')
-      .reduce((s, w) => s + w.wastageQty, 0);
-    const kgTotal = fyWastageLogs
-      .filter((w) => w.uom === 'kg')
-      .reduce((s, w) => s + w.wastageQty, 0);
-    const totalCostInr = fyWastageLogs.reduce(
-      (s, w) => s + w.wastageQty * w.ratePerUnit,
-      0
-    );
-    return { pcsTotal, kgTotal, totalCostInr };
-  }, [fyWastageLogs]);
-
-  const handleIssueSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!targetWo || !selectedItem) return;
-    commitMaterialIssue({
-      woNumber: targetWo.woNumber,
-      itemCode: selectedItem.code,
-      openingQty,
-      additionalQty,
-      returnedQty,
-      wastageQty,
-      scrapType,
-    });
-  };
-
-  const handleInventoryOpSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = recordInventoryOp({
-      type: opType,
-      itemCode: opItemCode,
-      qty: Number(opQty),
-      unitCost: opUnitCost.trim() ? Number(opUnitCost) : undefined,
-      warehouse: opWarehouse.trim() || undefined,
-      orderId: opOrderId || undefined,
-      remarks: opRemarks.trim() || `${opType} posted from Inventory screen`,
-    });
-    if (res.ok) {
-      setOpRemarks('');
-      setOpUnitCost('');
-    }
-  };
-
-  const qtyStep = selectedItem?.uom === 'pcs' ? 1 : 'any';
-  const shortageCount = mrpRows.filter((r) => r.shortageQty > 0).length;
+  const stock = useMemo(() => computeThreeBucketStock(state.items, state.workOrders, state.jobLots, state.operations), [state.items, state.workOrders, state.jobLots, state.operations]);
+  const low = state.items.filter(isLowStock);
+  const q = search.trim().toLowerCase();
+  const categoryOf = (i: ItemMaster) => i.category || (i.type === 'raw' ? 'Raw Materials' : i.type === 'part' ? 'Components' : 'Finished Goods');
+  const rows = stock.filter(({ item }) => (!lowOnly || isLowStock(item)) && (!category || categoryOf(item) === category) && (!q || `${item.name} ${item.code} ${item.warehouse}`.toLowerCase().includes(q)));
+  const onTheWay = (code: string) =>
+    state.purchaseRequisitions.filter((r) => r.itemCode === code && r.status === 'Open').reduce((s, r) => s + r.requestedQty, 0) +
+    state.purchaseOrders
+      .filter((o) => !['Received', 'Cancelled'].includes(o.status))
+      .flatMap((o) => o.items)
+      .filter((l) => l.itemCode === code)
+      .reduce((s, l) => s + Math.max(0, l.orderedQty - l.receivedQty), 0);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Inventory, Stock Ops & Wastage ({state.selectedFy})
-          </h2>
-          <p className="text-sm text-slate-500 mt-1">
-            9-category master stock across Free, Reserved, and WIP buckets with immutable transaction ledger and live MRP shortage detection.
-          </p>
-        </div>
-        <CellColorKey compact />
-      </div>
-
-      {/* Sub-navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-        <button
-          type="button"
-          onClick={() => setInvView('overview')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            invView === 'overview'
-              ? 'bg-slate-900 text-white'
-              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <PackageCheck className="w-4 h-4" />
-          <span>3-Bucket Stock & Issues</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setInvView('operations')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            invView === 'operations'
-              ? 'bg-slate-900 text-white'
-              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <ArrowLeftRight className="w-4 h-4" />
-          <span>Stock Ops & Ledger ({state.inventoryTransactions.length})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setInvView('mrp')}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            invView === 'mrp'
-              ? 'bg-slate-900 text-white'
-              : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-          }`}
-        >
-          <ClipboardCheck className="w-4 h-4" />
-          <span>Live MRP ({shortageCount} shortage{shortageCount === 1 ? '' : 's'})</span>
-        </button>
-      </div>
-
-      {invView === 'overview' && (
-      <>
-      {/* THREE-BUCKET STOCK VIEW */}
-      <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <PackageCheck className="w-4 h-4 text-blue-700" />
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Stock, reservations and work in progress
-              </h3>
-              <p className="text-xs text-slate-500">
-                Available = physical stock less what is reserved for approved orders.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="cat-filter" className="text-xs font-semibold text-slate-600">
-              Category:
-            </label>
-            <select
-              id="cat-filter"
-              value={categoryFilter}
-              onChange={(e) =>
-                setCategoryFilter(e.target.value as 'ALL' | InventoryCategory)
-              }
-              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="ALL">All 9 Categories</option>
-              {INVENTORY_CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-
-            <label htmlFor="bucket-filter" className="text-xs font-semibold text-slate-600">
-              Type:
-            </label>
-            <select
-              id="bucket-filter"
-              value={bucketFilter}
-              onChange={(e) =>
-                setBucketFilter(e.target.value as 'ALL' | 'raw' | 'part' | 'finished')
-              }
-              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="ALL">All Items</option>
-              <option value="raw">Raw Materials</option>
-              <option value="part">Sub-Parts</option>
-              <option value="finished">Finished Goods</option>
+    <>
+      {low.length > 0 && (
+        <Notice tone="warn" action={<Btn onClick={() => setLowOnly(!lowOnly)}>{lowOnly ? 'Show all items' : 'Show only these'}</Btn>}>
+          Below the minimum stock: {low.slice(0, 3).map((i) => i.name).join(', ')}{low.length > 3 && ` and ${low.length - 3} more`}.
+        </Notice>
+      )}
+      <Card
+        title="Items in stock"
+        note="Available is what is in the store less what is reserved for approved orders."
+        action={
+          <div className="flex flex-wrap gap-2 max-sm:w-full">
+            <input type="search" aria-label="Search items" placeholder="Search name or code" value={search} onChange={(e) => setSearch(e.target.value)} className={`${inputClass} sm:w-52`} />
+            <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)} className={`${inputClass} sm:w-52`}>
+              <option value="">All categories</option>
+              {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
             </select>
           </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                <th className="py-3 px-1.5">Item & UOM</th>
-                <th className="py-3 px-1.5 text-right whitespace-nowrap bg-sky-50/60">
-                  1. Physical stock
-                </th>
-                <th className="py-3 px-1.5 text-right whitespace-nowrap bg-sky-50/60">Reserved</th>
-                <th className="py-3 px-1.5 text-right whitespace-nowrap bg-sky-50/60">Available</th>
-                <th className="py-3 px-1.5 text-right bg-blue-50/60">
-                  2. Released to shop floor
-                </th>
-                <th className="py-3 px-1.5 bg-amber-50/50">3. WIP by Stage</th>
-                <th className="py-3 px-1.5 text-right whitespace-nowrap">Total Tracked</th>
-                <th className="py-3 px-1.5 text-right whitespace-nowrap">Receive Stock</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {stockBuckets.map((row) => {
-                const step = row.item.uom === 'pcs' ? 1 : 'any';
-                const addVal = restockInputs[row.item.code] ?? (row.item.uom === 'pcs' ? 100 : 250);
+        }
+      >
+        <DataTable
+          rows={rows}
+          rowKey={(r) => r.item.code}
+          empty="No item fits this search."
+          columns={[
+            { label: 'Item', render: ({ item }) => <div className="sm:min-w-56"><strong className="text-slate-900">{item.name}</strong><span className="block text-slate-600">{item.code}, {item.warehouse}</span></div> },
+            { label: 'In store', num: true, render: ({ item }) => `${formatQty(item.stockFree, item.uom)} ${item.uom}` },
+            { label: 'Reserved', num: true, render: ({ item }) => orZero(item.reservedStock || 0, item.uom) },
+            {
+              label: 'Available', num: true,
+              render: ({ item }) => (
+                <>
+                  <strong className={isLowStock(item) ? 'text-rose-700' : 'text-slate-900'}>{formatQty(availableStock(item), item.uom)}</strong>
+                  {isLowStock(item) && <span className="ml-1.5 font-bold text-rose-700">Low</span>}
+                  {item.minStock > 0 && <span className="block text-slate-600">min. {formatQty(item.minStock, item.uom)}</span>}
+                  {onTheWay(item.code) > 0 && <span className="block text-slate-600">{formatQty(onTheWay(item.code), item.uom)} on the way</span>}
+                </>
+              ),
+            },
+            {
+              label: 'In production', num: true,
+              render: (r) => {
+                const all = r.allocatedToOrdersQty + r.wipTotalQty;
+                if (all <= 0) return orZero(0, r.item.uom);
                 return (
-                  <tr key={row.item.code} className="hover:bg-slate-50">
-                    <td className="py-3 px-1.5">
-                      <p className="font-mono font-bold text-slate-900">{row.item.code}</p>
-                      <p className="text-slate-700 truncate max-w-[200px]">{row.item.name}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {row.item.warehouse} · Min {formatQty(row.item.minStock, row.item.uom)}{' '}
-                        {row.item.uom}
-                      </p>
-                    </td>
-                    <td className="py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-900 font-semibold">
-                      {formatQty(row.freeWarehouseQty, row.item.uom)} {row.item.uom}
-                    </td>
-                    <td className="py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatQty(row.item.reservedStock || 0, row.item.uom)}
-                    </td>
-                    <td
-                      className={`py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap font-bold ${
-                        isLowStock(row.item) ? 'text-rose-700 bg-rose-50/40' : ''
-                      }`}
-                    >
-                      {formatQty(availableStock(row.item), row.item.uom)}
-                    </td>
-                    <td className="py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-blue-900 font-semibold">
-                      {formatQty(row.allocatedToOrdersQty, row.item.uom)} {row.item.uom}
-                    </td>
-                    <td className="py-3 px-1.5 min-w-[220px]">
-                      {row.wipTotalQty === 0 ? (
-                        <span className="text-slate-400 font-mono">0 {row.item.uom}</span>
-                      ) : (
-                        <div className="space-y-0.5 font-mono text-[11px]">
-                          <p className="font-bold text-amber-900 tabular-nums">
-                            Total WIP: {formatQty(row.wipTotalQty, row.item.uom)} {row.item.uom}
-                          </p>
-                          {row.wipStageBreakdown.map((b) => (
-                            <p key={b.label} className="text-slate-600 tabular-nums">
-                              • {b.label}: <strong>{formatQty(b.qty, row.item.uom)}</strong>
-                            </p>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                    <td
-                      className={`py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap ${getCellKindStyle(
-                        'formula'
-                      )}`}
-                    >
-                      {formatQty(row.totalTrackedQty, row.item.uom)} {row.item.uom}
-                    </td>
-                    <td className="py-3 px-1.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        {mayStock && <input
-                          type="number"
-                          min={0}
-                          step={step}
-                          aria-label={`Add stock qty for ${row.item.code}`}
-                          value={addVal}
-                          onChange={(e) =>
-                            setRestockInputs((prev) => ({
-                              ...prev,
-                              [row.item.code]: Number(e.target.value),
-                            }))
-                          }
-                          className={`w-16 rounded border px-1.5 py-1 text-right font-mono ${getCellKindStyle(
-                            'user'
-                          )}`}
-                        />}
-                        {mayStock && <button
-                          type="button"
-                          onClick={() => restockItem(row.item.code, addVal)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>Add</span>
-                        </button>}
-                        {mayDelete && (() => {
-                          const guard = canDeleteInventoryItem(row.item.code, state);
-                          return (
-                            <button
-                              type="button"
-                              disabled={!guard.ok}
-                              title={guard.ok ? 'Delete unused item' : guard.reason}
-                              onClick={() => deleteInventoryItem(row.item.code)}
-                              className="inline-flex items-center p-1.5 rounded border border-slate-200 text-slate-400 hover:text-rose-700 hover:bg-rose-50 disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400 cursor-pointer disabled:cursor-not-allowed"
-                              aria-label={`Delete item ${row.item.code}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          );
-                        })()}
-                      </div>
-                    </td>
-                  </tr>
+                  <>
+                    <strong>{formatQty(all, r.item.uom)}</strong>
+                    {r.allocatedToOrdersQty > 0 && <span className="block text-slate-600">Waiting to start: {formatQty(r.allocatedToOrdersQty, r.item.uom)}</span>}
+                    {r.wipStageBreakdown.map((b) => <span key={b.label} className="block text-slate-600">{stageName(b.label)}: {formatQty(b.qty, r.item.uom)}</span>)}
+                  </>
                 );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+              },
+            },
+            { label: 'Total', num: true, render: (r) => formatQty(r.totalTrackedQty, r.item.uom) },
+            {
+              label: '',
+              render: ({ item }) => {
+                const unused = mayDelete && canDeleteInventoryItem(item.code, state).ok;
+                const toBuy = mayRequest && needsRefill(state, item) && isBought(item);
+                if (!mayStock && !unused && !toBuy) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                    {toBuy && <Btn onClick={() => setAsking(item)}><ShoppingCart className="w-4 h-4" /> Request purchase</Btn>}
+                    {mayStock && <Btn aria-label={`Add stock of ${item.name}`} onClick={() => onAdd(item.code)}><Plus className="w-4 h-4" /> Add stock</Btn>}
+                    {unused && (
+                      <ReasonButton ask={false} tone="danger" label={`Delete ${item.name}`} icon={<Trash2 className="w-4 h-4" />} title={`Delete ${item.name}`} onConfirm={() => deleteInventoryItem(item.code)}>
+                        <p className="text-sm text-slate-700">This item was never used. It will be removed from the list.</p>
+                      </ReasonButton>
+                    )}
+                  </div>
+                );
+              },
+            },
+          ]}
+        />
+      </Card>
+      {asking && <RequestDialog item={asking} onClose={() => setAsking(null)} />}
+    </>
+  );
+}
 
-      {/* MATERIAL CONSUMPTION CALCULATOR (Selected WO + Single Deduction) + ISSUE LOG */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <section className="xl:col-span-5 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-          <div className="pb-3 border-b border-slate-100">
-            <h3 className="text-base font-bold text-slate-900">
-              Post Material Consumption to Work Order
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Consumed = Opening + Additional − Returned. Deducted once from Free Stock and booked to the selected Work Order.
-            </p>
-          </div>
+function ShortageSection() {
+  const { state, can, createPurchaseRequisition, openOrderDetails } = useErp();
+  const [all, setAll] = useState(false);
+  const mayRequest = (['manage_inventory', 'manage_procurement', 'manage_production', 'manage_estimates'] as const).some(can);
+  const needs = useMemo(
+    () => state.customerOrders.filter((o) => !['Dispatched', 'Delivered', 'Closed', 'Cancelled'].includes(o.status)).flatMap((order) => getMaterialPositions(state, order).map((m) => ({ order, m }))),
+    [state]
+  );
+  return (
+    <Card
+      title="Material for the open orders"
+      note="What each order needs according to its material list, and what is missing."
+      action={
+        <label className="flex min-h-9 items-center gap-2 text-sm text-slate-800 cursor-pointer">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Also show what is covered
+        </label>
+      }
+    >
+      <DataTable
+        rows={needs.filter(({ m }) => all || m.shortageQty > 0)}
+        rowKey={({ order, m }) => `${order.orderId}-${m.itemCode}`}
+        empty="Nothing is missing. All open orders are covered by stock."
+        columns={[
+          { label: 'Material', render: ({ m }) => <><strong className="text-slate-900">{m.itemName}</strong><span className="block text-slate-600">{m.itemCode}</span></> },
+          {
+            label: 'Order',
+            render: ({ order }) => (
+              <>
+                <LinkBtn onClick={() => openOrderDetails(order.orderId, 'purchase')}>{order.orderId}</LinkBtn>
+                <span className="block text-slate-600">{order.customerName}, {order.status}</span>
+              </>
+            ),
+          },
+          { label: 'Needed', num: true, render: ({ m }) => `${formatQty(m.plannedIssueQty, m.uom)} ${m.uom}` },
+          { label: 'Given out', num: true, render: ({ m }) => formatQty(m.netIssuedQty, m.uom) },
+          { label: 'Available', num: true, render: ({ m }) => formatQty(m.availableForOrder, m.uom) },
+          { label: 'Missing', num: true, render: ({ m }) => (m.shortageQty > 0 ? <strong className="text-rose-700">{formatQty(m.shortageQty, m.uom)} {m.uom}</strong> : <span className="text-emerald-700">Covered</span>) },
+          { label: 'Requested or ordered', num: true, render: ({ m }) => (m.onOrderQty > 0 ? formatQty(m.onOrderQty, m.uom) : '-') },
+          { label: 'Expected cost', num: true, render: ({ m }) => (m.shortageQty > 0 ? formatINR(m.shortageQty * m.unitCost) : '-') },
+          {
+            label: '',
+            render: ({ order, m }) => {
+              const need = roundByUom(m.shortageQty - m.onOrderQty, m.uom);
+              if (m.shortageQty <= 0 || !mayRequest) return null;
+              if (need <= 0) return <Badge className="bg-emerald-50 text-emerald-800 border-emerald-200">Requested</Badge>;
+              return (
+                <Btn tone="primary" onClick={() => createPurchaseRequisition({ orderId: order.orderId, itemCode: m.itemCode, requestedQty: need, remarks: `Shortage for ${order.orderId}` })}>
+                  <ShoppingCart className="w-4 h-4" /> Request {formatQty(need, m.uom)} {m.uom}
+                </Btn>
+              );
+            },
+          },
+        ]}
+      />
+    </Card>
+  );
+}
 
-          <Allowed when={mayStock || can('manage_production')}>
-          <form onSubmit={handleIssueSubmit} className="space-y-3">
-            <div>
-              <label htmlFor="mat-wo-select" className="block text-xs font-semibold text-slate-700 mb-1">
-                Target Work Order
-              </label>
-              <select
-                id="mat-wo-select"
-                value={targetWo?.woNumber || ''}
-                onChange={(e) => setSelectedMaterialWoId(e.target.value)}
-                className={`w-full rounded-lg border px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                  'user'
-                )}`}
-              >
-                {fyWorkOrders.map((wo) => (
-                  <option key={wo.woNumber} value={wo.woNumber}>
-                    {wo.woNumber} — {wo.customer} ({wo.productCode})
-                  </option>
-                ))}
-              </select>
-            </div>
+function UseSection() {
+  const { state, can, commitMaterialIssue, setSelectedMaterialWoId, openOrderDetails, openMesForWorkOrder, canOpen } = useErp();
+  const mayUse = can('manage_inventory') || can('manage_production');
+  const open = state.workOrders.filter(isOpenWorkOrder);
+  const woOf = (woNumber: string) => open.find((w) => w.woNumber === woNumber) || open[0];
+  const linesOf = (woNumber: string) => {
+    const wo = woOf(woNumber);
+    return wo ? getLatestBomForItem(wo.productCode, state.boms, wo.createdAt)?.lines || [] : [];
+  };
+  const materials = state.items.filter((i) => i.type !== 'finished');
+  const issues = state.materialIssues.filter((m) => m.fy === state.selectedFy);
+  const name = (code: string) => state.items.find((i) => i.code === code)?.name || code;
 
-            <div>
-              <label htmlFor="mat-item-select" className="block text-xs font-semibold text-slate-700 mb-1">
-                Raw Material / Sub-Part
-              </label>
-              <select
-                id="mat-item-select"
-                value={selectedItem?.code || ''}
-                onChange={(e) => setSelectedItemCode(e.target.value)}
-                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                  'user'
-                )}`}
-              >
-                {issuableItems.map((it) => (
-                  <option key={it.code} value={it.code}>
-                    {it.code} — {it.name} ({formatQty(it.stockFree, it.uom)} {it.uom} free)
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="mat-open" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Opening Issued ({preview.uom})
-                </label>
-                <input
-                  id="mat-open"
-                  type="number"
-                  min={0}
-                  step={qtyStep}
-                  value={openingQty}
-                  onChange={(e) => setOpeningQty(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-              <div>
-                <label htmlFor="mat-add" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Additional Issued ({preview.uom})
-                </label>
-                <input
-                  id="mat-add"
-                  type="number"
-                  min={0}
-                  step={qtyStep}
-                  value={additionalQty}
-                  onChange={(e) => setAdditionalQty(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="mat-ret" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Returned to Store ({preview.uom})
-                </label>
-                <input
-                  id="mat-ret"
-                  type="number"
-                  min={0}
-                  step={qtyStep}
-                  value={returnedQty}
-                  onChange={(e) => setReturnedQty(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-              <div>
-                <label htmlFor="mat-waste" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Process Wastage ({preview.uom})
-                </label>
-                <input
-                  id="mat-waste"
-                  type="number"
-                  min={0}
-                  step={qtyStep}
-                  value={wastageQty}
-                  onChange={(e) => setWastageQty(Number(e.target.value))}
-                  className={`w-full rounded-lg border px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                    'user'
-                  )}`}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="mat-scrap-type" className="block text-xs font-semibold text-slate-700 mb-1">
-                Scrap Classification
-              </label>
-              <select
-                id="mat-scrap-type"
-                value={scrapType}
-                onChange={(e) => setScrapType(e.target.value)}
-                className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
-                  'user'
-                )}`}
-              >
-                <option value="Reusable Scrap (Trim Regrind)">Reusable Scrap (Trim Regrind)</option>
-                <option value="Reusable Scrap (Granule Regrind)">Reusable Scrap (Granule Regrind)</option>
-                <option value="Non-Reusable Scrap">Non-Reusable Scrap</option>
-              </select>
-            </div>
-
-            {/* Live Single-Deduction Preview */}
-            <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs space-y-1 font-mono tabular-nums">
-              <div className="flex justify-between">
-                <span>Net Consumed (Open + Add − Ret):</span>
-                <strong>
-                  {formatQty(preview.consumed, preview.uom)} {preview.uom}
-                </strong>
-              </div>
-              <div className="flex justify-between">
-                <span>Free Stock After Posting:</span>
-                <strong>
-                  {formatQty(preview.projectedFree, preview.uom)} {preview.uom}
-                </strong>
-              </div>
-              {preview.stdBomNeed > 0 && (
-                <div className="flex justify-between">
-                  <span>Std BOM Req ({targetWo?.woNumber}):</span>
-                  <span>
-                    {formatQty(preview.stdBomNeed, preview.uom)} {preview.uom} (Var:{' '}
-                    {preview.variance >= 0 ? '+' : ''}
-                    {formatQty(preview.variance, preview.uom)})
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between">
-                <span>Wastage Cost ({preview.uom} × ₹/{preview.uom}):</span>
-                <strong>{formatINR(preview.wastageCost)}</strong>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="w-full bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold py-2.5 px-4 rounded-lg cursor-pointer"
+  return (
+    <>
+      {mayUse && (
+        <Card title="Enter material of a work order" note="One entry for what was given out, returned and wasted. For customer orders the page of the order shows more.">
+          {open.length === 0 ? (
+            <p className="text-sm text-slate-700">No work order is open.</p>
+          ) : (
+            <ActionForm
+              submitLabel="Save material use"
+              fields={(v) => {
+                const wo = woOf(v.woNumber || state.selectedMaterialWoId);
+                const planned = new Set(linesOf(wo.woNumber).map((l) => l.childItemCode));
+                const sorted = [...materials.filter((i) => planned.has(i.code)), ...materials.filter((i) => !planned.has(i.code))];
+                const uom = (state.items.find((i) => i.code === v.itemCode) || sorted[0])?.uom || 'pcs';
+                return [
+                  { name: 'woNumber', label: 'Work order', type: 'select', wide: true, value: wo.woNumber, options: open.map((w) => ({ value: w.woNumber, label: `${w.woNumber}, ${name(w.productCode)}, ${w.customer}` })) },
+                  { name: 'itemCode', label: 'Material', type: 'select', wide: true, options: sorted.map((i) => ({ value: i.code, label: itemLabel(i) })) },
+                  { name: 'openingQty', label: `Given out (${uom})`, type: 'number', value: 0 },
+                  { name: 'additionalQty', label: `Extra, above the plan (${uom})`, type: 'number', value: 0 },
+                  { name: 'returnedQty', label: `Returned to the store (${uom})`, type: 'number', value: 0 },
+                  { name: 'wastageQty', label: `Wasted (${uom})`, type: 'number', value: 0 },
+                  { name: 'scrapType', label: 'What about the waste?', type: 'select', options: SCRAP_TYPES, wide: true },
+                ];
+              }}
+              onSubmit={(v) => {
+                setSelectedMaterialWoId(v.woNumber);
+                return commitMaterialIssue({
+                  woNumber: v.woNumber, itemCode: v.itemCode, openingQty: Number(v.openingQty), additionalQty: Number(v.additionalQty), returnedQty: Number(v.returnedQty), wastageQty: Number(v.wastageQty), scrapType: v.scrapType,
+                });
+              }}
             >
-              Post Material Issue to {targetWo?.woNumber}
-            </button>
-          </form>
-          </Allowed>
-        </section>
+              {(v) => {
+                const wo = woOf(v.woNumber);
+                const item = state.items.find((i) => i.code === v.itemCode);
+                if (!item) return null;
+                const taken = roundByUom((Number(v.openingQty) || 0) + (Number(v.additionalQty) || 0) - (Number(v.returnedQty) || 0), item.uom);
+                const line = linesOf(wo.woNumber).find((l) => l.childItemCode === item.code);
+                const plan = line ? roundByUom(wo.requiredQty * line.qtyPer, item.uom) : 0;
+                const waste = Number(v.wastageQty) || 0;
+                return (
+                  <ul className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700">
+                    <li>Taken from the store: <strong className="text-slate-900">{formatQty(taken, item.uom)} {item.uom}</strong></li>
+                    <li>In store afterwards: <strong className="text-slate-900">{formatQty(item.stockFree - taken, item.uom)} {item.uom}</strong></li>
+                    {plan > 0 && <li>Needed according to the material list: <strong className="text-slate-900">{formatQty(plan, item.uom)} {item.uom}</strong></li>}
+                    {waste > 0 && <li>Cost of the wastage: <strong className="text-slate-900">{formatINR(waste * (item.avgCost || item.unitRate))}</strong></li>}
+                  </ul>
+                );
+              }}
+            </ActionForm>
+          )}
+        </Card>
+      )}
+      <Card title="Material given out" note={state.selectedFy}>
+        <DataTable
+          rows={issues}
+          rowKey={(m) => m.id}
+          empty={`No material was given out in ${state.selectedFy}.`}
+          columns={[
+            { label: 'Entry', render: (m) => <><strong className="text-slate-900">{m.id}</strong><span className="block text-slate-600">{formatDateDDMMMYYYY(m.loggedAt)}</span></> },
+            { label: 'Material', render: (m) => <><strong>{name(m.itemCode)}</strong><span className="block text-slate-600">{m.itemCode}</span></> },
+            {
+              label: 'For',
+              render: (m) => {
+                const go = m.orderId ? () => openOrderDetails(m.orderId!, 'consumption') : canOpen('mes') ? () => openMesForWorkOrder(m.woNumber) : undefined;
+                return (
+                  <>
+                    {go ? <LinkBtn onClick={go}>{m.orderId || m.woNumber}</LinkBtn> : m.orderId || m.woNumber}
+                    {m.orderId && <span className="block text-slate-600">{m.woNumber}</span>}
+                  </>
+                );
+              },
+            },
+            { label: 'Given out', num: true, render: (m) => `${formatQty(m.openingIssued + m.additionalIssued, m.uom)} ${m.uom}` },
+            { label: 'Returned', num: true, render: (m) => (m.returnedQty > 0 ? formatQty(m.returnedQty, m.uom) : '-') },
+            { label: 'Cost', num: true, render: (m) => formatINR(m.consumedQty * m.unitRate) },
+            { label: 'By', render: (m) => <>{m.responsibleEmployee || '-'}{m.reason && <span className="block text-slate-600">{m.reason}</span>}</> },
+          ]}
+        />
+      </Card>
+    </>
+  );
+}
 
-        {/* UOM-Safe Wastage & Material Issue Ledger */}
-        <div className="xl:col-span-7 space-y-6">
-          <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Recycle className="w-4 h-4 text-rose-700" />
-                <h3 className="text-base font-bold text-slate-900">
-                  Wastage & Scrap Ledger ({state.selectedFy})
-                </h3>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums">
-                <span>
-                  Pieces: <strong>{formatQty(wastageSummary.pcsTotal, 'pcs')} pcs</strong>
-                </span>
-                <span>
-                  Weight: <strong>{formatQty(wastageSummary.kgTotal, 'kg')} kg</strong>
-                </span>
-                <span>
-                  Same-UOM Cost: <strong>{formatINR(wastageSummary.totalCostInr)}</strong>
-                </span>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                    <th className="py-2.5 px-3">ID & Date</th>
-                    <th className="py-2.5 px-3">WO & Item</th>
-                    <th className="py-2.5 px-3">Stage / Classification</th>
-                    <th className="py-2.5 px-3 text-right">Scrap Qty (UOM)</th>
-                    <th className="py-2.5 px-3 text-right">Unit Rate</th>
-                    <th className="py-2.5 px-3 text-right">Cost (Same UOM)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {fyWastageLogs.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-6 text-center text-slate-500">
-                        No wastage entries logged in {state.selectedFy}.
-                      </td>
-                    </tr>
-                  ) : (
-                    fyWastageLogs.map((w) => (
-                      <tr key={w.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                          <p className="font-bold text-slate-900">{w.id}</p>
-                          <p className="text-[11px] text-slate-500">
-                            {formatDateDDMMMYYYY(w.loggedAt)}
-                          </p>
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <p className="font-mono font-semibold text-slate-900">{w.woNumber}</p>
-                          <p className="text-[11px] font-mono text-slate-500">{w.itemCode}</p>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <p className="font-medium text-slate-800">{w.stageName}</p>
-                          <p className="text-[11px] text-slate-500">{w.scrapType}</p>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-bold text-rose-700 tabular-nums whitespace-nowrap">
-                          {formatQty(w.wastageQty, w.uom)} {w.uom}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          {formatRate(w.ratePerUnit)}/{w.uom}
-                        </td>
-                        <td
-                          className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${getCellKindStyle(
-                            'formula'
-                          )}`}
-                        >
-                          {formatINR(w.wastageQty * w.ratePerUnit)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="p-4 border-b border-slate-200">
-              <h3 className="text-base font-bold text-slate-900">
-                Posted Material Issues ({state.selectedFy})
-              </h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                    <th className="py-2.5 px-3">Issue ID</th>
-                    <th className="py-2.5 px-3">Work Order & Item</th>
-                    <th className="py-2.5 px-3 text-right">Open / Add / Ret</th>
-                    <th className="py-2.5 px-3 text-right">Net Consumed</th>
-                    <th className="py-2.5 px-3 text-right">Material Cost</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {fyMaterialIssues.map((mi) => (
-                    <tr key={mi.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                        <p className="font-bold text-slate-900">{mi.id}</p>
-                        <p className="text-[11px] text-slate-500">
-                          {formatDateDDMMMYYYY(mi.loggedAt)}
-                        </p>
-                      </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <p className="font-mono font-semibold text-slate-900">{mi.woNumber}</p>
-                        <p className="text-[11px] font-mono text-slate-500">{mi.itemCode}</p>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatQty(mi.openingIssued, mi.uom)} + {formatQty(mi.additionalIssued, mi.uom)} −{' '}
-                        {formatQty(mi.returnedQty, mi.uom)} {mi.uom}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap">
-                        {formatQty(mi.consumedQty, mi.uom)} {mi.uom}
-                      </td>
-                      <td
-                        className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${getCellKindStyle(
-                          'formula'
-                        )}`}
-                      >
-                        {formatINR(mi.consumedQty * mi.unitRate)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
+function WastageSection() {
+  const { state } = useErp();
+  const logs = state.wastageLogs.filter((w) => w.fy === state.selectedFy);
+  const sum = (uom: string) => logs.filter((w) => w.uom === uom).reduce((s, w) => s + w.wastageQty, 0);
+  const byReason = new Map<string, number>();
+  for (const w of logs) byReason.set(w.category || 'Other', (byReason.get(w.category || 'Other') || 0) + w.wastageQty * w.ratePerUnit);
+  return (
+    <>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Stat label="Cost of the wastage" value={formatINR(logs.reduce((s, w) => s + w.wastageQty * w.ratePerUnit, 0))} note={state.selectedFy} />
+        <Stat label="Wasted by weight" value={`${formatQty(sum('kg'), 'kg')} kg`} />
+        <Stat label="Wasted in pieces" value={`${formatQty(sum('pcs'))} pcs`} />
+        <Stat label="Value of the recovered scrap" value={formatINR(logs.reduce((s, w) => s + (w.scrapRecoveryValue || 0), 0))} />
       </div>
-      </>
+      {byReason.size > 1 && (
+        <Card title="Cost by reason">
+          <BarList format={formatINR} rows={[...byReason].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ key: k, label: k, bars: [{ name: 'Cost', value: v, color: 'bg-rose-600' }] }))} />
+        </Card>
       )}
+      <Card title="Wastage entries" note={state.selectedFy}>
+        <DataTable
+          rows={logs}
+          rowKey={(w) => w.id}
+          empty={`No wastage was entered in ${state.selectedFy}.`}
+          columns={[
+            { label: 'Entry', render: (w) => <span className="whitespace-nowrap"><strong className="text-slate-900">{w.id}</strong><span className="block text-slate-600">{formatDateDDMMMYYYY(w.loggedAt)}</span></span> },
+            { label: 'Material', render: (w) => <><strong>{state.items.find((i) => i.code === w.itemCode)?.name || w.itemCode}</strong><span className="block text-slate-600">{w.itemCode}</span></> },
+            { label: 'Work order', render: (w) => <span className="whitespace-nowrap">{w.woNumber}{w.orderId && <span className="block text-slate-600">{w.orderId}</span>}</span> },
+            { label: 'Where and why', render: (w) => <>{w.stageName}<span className="block text-slate-600">{[w.category, w.scrapType].filter(Boolean).join(', ')}</span></> },
+            { label: 'Wasted', num: true, render: (w) => <strong className={w.wastageQty > 0 ? 'text-rose-700' : ''}>{formatQty(w.wastageQty, w.uom)} {w.uom}</strong> },
+            { label: 'Price per unit', num: true, render: (w) => formatRate(w.ratePerUnit) },
+            { label: 'Cost', num: true, render: (w) => formatINR(w.wastageQty * w.ratePerUnit) },
+          ]}
+        />
+      </Card>
+    </>
+  );
+}
 
-      {invView === 'operations' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Inventory Transaction Form */}
-          <section className="xl:col-span-4 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-            <div className="pb-3 border-b border-slate-100">
-              <h3 className="text-base font-bold text-slate-900">Record Inventory Operation</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Transaction-safe stock updates prevent negative inventory and log weighted-average cost changes.
-              </p>
-            </div>
+function MovementSection() {
+  const { state, openOrderDetails } = useErp();
+  const [search, setSearch] = useState('');
+  const q = search.trim().toLowerCase();
+  const name = (code: string) => state.items.find((i) => i.code === code)?.name || code;
+  const rows = useMemo(
+    () => newestTransactions(state).filter((t) => !q || [t.id, t.itemCode, name(t.itemCode), t.type, t.orderId, t.referenceId, t.remarks, t.performedBy].some((x) => (x || '').toLowerCase().includes(q))),
+    [state, q]
+  );
+  const signed = (v: number, uom: ItemMaster['uom']) => `${v > 0 ? '+' : ''}${formatQty(v, uom)} ${uom}`;
+  return (
+    <Card
+      title="Stock movements"
+      note="Every change of the stock. Nothing here can be deleted; a mistake is corrected by a new entry."
+      action={<input type="search" aria-label="Search stock movements" placeholder="Search item, order or type" value={search} onChange={(e) => setSearch(e.target.value)} className={`${inputClass} sm:w-60`} />}
+    >
+      <DataTable
+        rows={rows}
+        rowKey={(t) => t.id}
+        empty={q ? 'No stock movement fits this search.' : 'No stock movement yet.'}
+        columns={[
+          { label: 'Entry', render: (t) => <><strong className="whitespace-nowrap text-slate-900">{t.id}</strong><span className="block text-slate-600">{formatDateTime(t.timestamp)}</span></> },
+          { label: 'Type', render: (t) => t.type },
+          { label: 'Item', render: (t) => <><strong>{name(t.itemCode)}</strong><span className="block text-slate-600">{t.itemCode}</span></> },
+          {
+            label: 'Change', num: true,
+            render: (t) =>
+              t.qtyChange === 0 && t.reserveChange ? (
+                <>{signed(t.reserveChange, t.uom)}<span className="block text-slate-600">reserved</span></>
+              ) : (
+                <strong className={t.qtyChange > 0 ? 'text-emerald-700' : t.qtyChange < 0 ? 'text-rose-700' : ''}>{signed(t.qtyChange, t.uom)}</strong>
+              ),
+          },
+          { label: 'Stock before', num: true, render: (t) => formatQty(t.beforeQty, t.uom) },
+          { label: 'Stock after', num: true, render: (t) => formatQty(t.afterQty, t.uom) },
+          { label: 'Value', num: true, render: (t) => formatINR(t.totalValue) },
+          {
+            label: 'Belongs to',
+            render: (t) => (t.orderId ? <LinkBtn onClick={() => openOrderDetails(t.orderId!, 'inventory')}>{t.orderId}</LinkBtn> : t.referenceId || '-'),
+          },
+          { label: 'By', render: (t) => <>{t.performedBy}{t.remarks && <span className="block text-slate-600">{t.remarks}</span>}</> },
+        ]}
+      />
+    </Card>
+  );
+}
 
-            <Allowed when={mayStock}>
-            <form onSubmit={handleInventoryOpSubmit} className="space-y-3">
-              <div>
-                <label htmlFor="inv-op-type" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Operation Type
-                </label>
-                <select
-                  id="inv-op-type"
-                  value={opType}
-                  onChange={(e) => setOpType(e.target.value as InventoryTxnType)}
-                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {INVENTORY_OP_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="inv-op-item" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Item / SKU
-                </label>
-                <select
-                  id="inv-op-item"
-                  value={opItemCode}
-                  onChange={(e) => setOpItemCode(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  {state.items.map((it) => (
-                    <option key={it.code} value={it.code}>
-                      {it.code} — {it.name} ({formatQty(it.stockFree, it.uom)} {it.uom} free)
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="inv-op-qty" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Quantity {opType === 'Reconciliation' ? '(counted stock)' : opType === 'Stock Adjustment' ? '(+ or -)' : ''}
-                  </label>
-                  <input
-                    id="inv-op-qty"
-                    type="number"
-                    step="any"
-                    min={opType === 'Stock Adjustment' ? -999999 : 0}
-                    required
-                    value={opQty}
-                    onChange={(e) => setOpQty(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="inv-op-cost" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Unit Cost ₹ (optional)
-                  </label>
-                  <input
-                    id="inv-op-cost"
-                    type="number"
-                    step="any"
-                    min={0}
-                    value={opUnitCost}
-                    onChange={(e) => setOpUnitCost(e.target.value)}
-                    placeholder="Auto avg cost"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="inv-op-wh" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Warehouse
-                  </label>
-                  <input
-                    id="inv-op-wh"
-                    type="text"
-                    value={opWarehouse}
-                    onChange={(e) => setOpWarehouse(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="inv-op-order" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Link Order (optional)
-                  </label>
-                  <select
-                    id="inv-op-order"
-                    value={opOrderId}
-                    onChange={(e) => setOpOrderId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="">None</option>
-                    {state.customerOrders.map((o) => (
-                      <option key={o.orderId} value={o.orderId}>
-                        {o.orderId}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="inv-op-remarks" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Remarks
-                </label>
-                <input
-                  id="inv-op-remarks"
-                  type="text"
-                  value={opRemarks}
-                  onChange={(e) => setOpRemarks(e.target.value)}
-                  placeholder="Reason, lot ref, or rack transfer note"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="w-full bg-blue-700 hover:bg-blue-800 text-white text-sm font-semibold py-2.5 px-4 rounded-lg cursor-pointer"
-              >
-                Post {opType}
-              </button>
-            </form>
-            </Allowed>
-          </section>
-
-          {/* Immutable Inventory Transaction Ledger */}
-          <section className="xl:col-span-8 bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <History className="w-4 h-4 text-slate-700" />
-                <h3 className="text-base font-bold text-slate-900">
-                  Inventory Transaction History ({filteredTxns.length})
-                </h3>
-              </div>
-              <div className="min-w-[200px]">
-                <label htmlFor="inv-txn-search" className="sr-only">
-                  Search inventory transactions
-                </label>
-                <input
-                  id="inv-txn-search"
-                  type="text"
-                  value={txnSearch}
-                  onChange={(e) => setTxnSearch(e.target.value)}
-                  placeholder="Search SKU, order, type..."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                    <th className="py-2.5 px-1.5">Txn & Date</th>
-                    <th className="py-2.5 px-1.5">Type</th>
-                    <th className="py-2.5 px-1.5">Item</th>
-                    <th className="py-2.5 px-1.5 text-right">Change</th>
-                    <th className="py-2.5 px-1.5 text-right">Before → After</th>
-                    <th className="py-2.5 px-1.5 text-right">Total Value</th>
-                    <th className="py-2.5 px-1.5">Order / By</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredTxns.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-6 text-center text-slate-500">
-                        No matching inventory transactions found.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredTxns.map((t) => {
-                      const itemName = state.items.find((i) => i.code === t.itemCode)?.name || t.itemCode;
-                      return (
-                      <tr key={t.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-1.5 font-mono whitespace-nowrap">
-                          <p className="font-bold text-slate-900">{t.id}</p>
-                          <p className="text-[11px] text-slate-500 whitespace-normal">{t.timestamp}</p>
-                        </td>
-                        <td className="py-2.5 px-1.5 max-w-[95px] font-semibold text-slate-800">
-                          {t.type}
-                        </td>
-                        <td className="py-2.5 px-1.5 min-w-[105px]">
-                          <p className="font-mono font-semibold text-slate-900">{t.itemCode}</p>
-                          <p className="text-[11px] text-slate-500 truncate max-w-[105px]" title={itemName}>{itemName}</p>
-                        </td>
-                        <td
-                          className={`py-2.5 px-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
-                            t.qtyChange > 0 ? 'text-emerald-700' : t.qtyChange < 0 ? 'text-rose-700' : 'text-slate-700'
-                          }`}
-                        >
-                          {t.qtyChange === 0 && t.reserveChange ? (
-                            <>
-                              {t.reserveChange > 0 ? '+' : ''}
-                              {formatQty(t.reserveChange, t.uom)} {t.uom}
-                              <span className="block font-sans font-normal text-[11px] text-slate-500">reserved</span>
-                            </>
-                          ) : (
-                            <>
-                              {t.qtyChange > 0 ? '+' : ''}
-                              {formatQty(t.qtyChange, t.uom)} {t.uom}
-                            </>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-700">
-                          {formatQty(t.beforeQty, t.uom)} → {formatQty(t.afterQty, t.uom)}
-                        </td>
-                        <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap">
-                          {formatINR(t.totalValue)}
-                        </td>
-                        <td className="py-2.5 px-1.5 whitespace-nowrap">
-                          {t.orderId ? (
-                            <button
-                              type="button"
-                              onClick={() => openOrderDetails(t.orderId!)}
-                              className="font-mono font-semibold text-blue-700 hover:underline cursor-pointer"
-                            >
-                              {t.orderId}
-                            </button>
-                          ) : (
-                            <span className="font-mono text-slate-400">{t.referenceId || '—'}</span>
-                          )}
-                          <p className="text-[11px] text-slate-500">{t.performedBy}</p>
-                        </td>
-                      </tr>
-                    );})
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-      )}
-
-      {invView === 'mrp' && (
-        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Live Material Requirement Planning (MRP)
-              </h3>
-              <p className="text-xs text-slate-500">
-                Net material shortage across all open Customer Orders using each order&apos;s locked BOM snapshot.
-              </p>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-4">Order</th>
-                  <th className="py-3 px-4">Material</th>
-                  <th className="py-3 px-4 text-right">Required</th>
-                  <th className="py-3 px-4 text-right">Free Stock</th>
-                  <th className="py-3 px-4 text-right">Reserved</th>
-                  <th className="py-3 px-4 text-right">Net Shortage</th>
-                  <th className="py-3 px-4 text-right">Est. Cost</th>
-                  <th className="py-3 px-4 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {mrpRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="py-8 text-center text-slate-500">
-                      No open Customer Orders require MRP planning.
-                    </td>
-                  </tr>
-                ) : (
-                  mrpRows.map((row) => (
-                    <tr
-                      key={`${row.orderId}-${row.itemCode}`}
-                      className={row.shortageQty > 0 ? 'bg-amber-50/50' : 'hover:bg-slate-50'}
-                    >
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openOrderDetails(row.orderId)}
-                          className="font-mono font-bold text-blue-700 hover:underline cursor-pointer"
-                        >
-                          {row.orderId}
-                        </button>
-                        <p className="text-[11px] text-slate-500">{row.customerName}</p>
-                      </td>
-                      <td className="py-3 px-4">
-                        <p className="font-mono font-semibold text-slate-900">{row.itemCode}</p>
-                        <p className="text-[11px] text-slate-500">{row.itemName}</p>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatQty(row.totalRequired, row.uom)} {row.uom}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatQty(row.availableStock, row.uom)} {row.uom}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap text-slate-600">
-                        {formatQty(row.reservedStock, row.uom)} {row.uom}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
-                          row.shortageQty > 0 ? 'text-rose-700' : 'text-emerald-700'
-                        }`}
-                      >
-                        {row.shortageQty > 0
-                          ? `${formatQty(row.shortageQty, row.uom)} ${row.uom}`
-                          : 'Covered'}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatINR(row.estCost)}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {row.shortageQty > 0 && mayRequest && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              createPurchaseRequisition({
-                                orderId: row.orderId,
-                                itemCode: row.itemCode,
-                                requestedQty: row.shortageQty,
-                                remarks: `MRP shortage for ${row.orderId}`,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
-                          >
-                            <ShoppingCart className="w-3 h-3" />
-                            <span>Raise PR</span>
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+export function MaterialsWastagePage() {
+  const { view, show, can } = useErp();
+  const [entry, setEntry] = useState<{ itemCode?: string } | null>(null);
+  const section = TABS.find((t) => t.id === view.section)?.id || 'stock';
+  return (
+    <div className="space-y-5">
+      <PageTitle title="Stock & Wastage" note="What is in the store, what is missing for the orders, and where material was used or lost.">
+        {can('manage_inventory') && <Btn tone="primary" onClick={() => setEntry({})}><Plus className="w-4 h-4" /> New stock entry</Btn>}
+      </PageTitle>
+      <SubTabs label="Parts of the stock" items={TABS} value={section} onChange={(id) => show({ tab: 'materials', section: id })} />
+      {section === 'stock' && <StockSection onAdd={(itemCode) => setEntry({ itemCode })} />}
+      {section === 'shortages' && <ShortageSection />}
+      {section === 'use' && <UseSection />}
+      {section === 'wastage' && <WastageSection />}
+      {section === 'movements' && <MovementSection />}
+      {entry && <StockEntryDialog itemCode={entry.itemCode} onClose={() => setEntry(null)} />}
     </div>
   );
 }

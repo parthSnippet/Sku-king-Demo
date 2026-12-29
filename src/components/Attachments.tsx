@@ -1,6 +1,6 @@
 import { MAX_ATTACHMENT_BYTES } from '../actions/orders';
 import { useErp } from '../context/ErpContext';
-import { readFile } from './ui';
+import { labelClass, readFile } from './ui';
 
 export interface PickedFile {
   name: string;
@@ -11,7 +11,7 @@ export interface PickedFile {
 export function DocumentLink({ doc }: { doc: { name: string; dataUrl?: string } }) {
   if (!doc.dataUrl) return <span>{doc.name}</span>;
   return (
-    <a href={doc.dataUrl} download={doc.name} className="text-blue-700 underline break-all">
+    <a href={doc.dataUrl} download={doc.name} className="text-blue-800 underline underline-offset-2 break-all">
       {doc.name}
     </a>
   );
@@ -30,13 +30,11 @@ export function AttachmentPicker({
   return (
     <div className="text-xs space-y-1.5">
       <label className="block">
-        <span className="block text-[11px] font-semibold text-slate-600 mb-1">
-          Attachments (up to {MAX_ATTACHMENT_BYTES / 1024} KB each, kept in this browser)
-        </span>
+        <span className={labelClass}>Files (up to {MAX_ATTACHMENT_BYTES / 1024} KB each, saved in this browser)</span>
         <input
           type="file"
           multiple
-          className="text-xs"
+          className="w-full text-xs file:mr-3 file:min-h-9 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3 file:font-semibold file:text-slate-800"
           onChange={async (e) => {
             const picked = Array.from(e.target.files || []);
             e.target.value = '';
@@ -57,7 +55,7 @@ export function AttachmentPicker({
       {files.map((f, i) => (
         <span key={i} className="flex items-center gap-2">
           <DocumentLink doc={f} />
-          <button type="button" onClick={() => onRemove(i)} className="text-rose-700 cursor-pointer" aria-label={`Remove ${f.name}`}>
+          <button type="button" onClick={() => onRemove(i)} className="px-2 py-1 font-semibold text-rose-700 underline underline-offset-2 cursor-pointer" aria-label={`Remove ${f.name}`}>
             Remove
           </button>
         </span>

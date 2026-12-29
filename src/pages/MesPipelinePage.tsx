@@ -1,754 +1,320 @@
 import { useMemo, useState } from 'react';
-import {
-  ArrowRightLeft,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  GitBranch,
-  History,
-  Layers,
-  Lock,
-  Play,
-  ShieldAlert,
-  Table2,
-} from 'lucide-react';
+import { ArrowRightLeft, ChevronDown, ChevronRight, CircleCheckBig, Plus, TriangleAlert } from 'lucide-react';
 import { ConsumptionPanel, ExecutionSummary, MaterialActions, OperationsPanel } from '../components/ProductionPanels';
-import { Btn } from '../components/ui';
-import { CellColorKey } from '../components/CellColorKey';
+import { Badge, Btn, Card, DataTable, Field, inputClass, Notice, PageTitle, Stat, SubTabs } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
-import {
-  formatDateDDMMMYYYY,
-  formatQty,
-  getStatusStyle,
-} from '../data/initialErpData';
+import { formatDateDDMMMYYYY, formatINR, formatQty, getStatusStyle } from '../data/initialErpData';
+import { WorkOrder } from '../types/erp';
 import {
   buildLotTreesForWorkOrder,
   buildWorkOrderWipMatrix,
-  getCellKindStyle,
   getWorkOrderClosureReadiness,
   getWorkOrderCompletionStats,
   isOpenWorkOrder,
   LotTreeNode,
+  PartMatrixRow,
 } from '../utils/lotEngine';
-import { hasPermission } from '../utils/permissions';
 
-type WoViewSection = 'execution' | 'matrix' | 'tree' | 'closure-logs';
+const SECTIONS = [
+  { id: 'production', label: 'Production' },
+  { id: 'units', label: 'Where the units are' },
+  { id: 'lots', label: 'Lots' },
+  { id: 'close', label: 'Close and history' },
+] as const;
+type Section = (typeof SECTIONS)[number]['id'];
 
-function LotTreeRow({
-  node,
-  depth,
-  onMoveLot,
-  canMove,
-  expandedIds,
-  toggleExpand,
-}: {
-  node: LotTreeNode;
-  depth: number;
-  onMoveLot: (lotId: string) => void;
-  canMove: boolean;
-  expandedIds: Record<string, boolean>;
-  toggleExpand: (lotId: string) => void;
-}) {
-  const hasChildren = node.children.length > 0;
-  const isExpanded = expandedIds[node.lot.lotId] !== false;
-
-  return (
-    <div className="space-y-1.5">
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs hover:bg-slate-50"
-        style={{ marginLeft: `${depth * 20}px` }}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          {hasChildren ? (
-            <button
-              type="button"
-              onClick={() => toggleExpand(node.lot.lotId)}
-              aria-label={isExpanded ? `Collapse ${node.lot.lotId}` : `Expand ${node.lot.lotId}`}
-              className="p-0.5 rounded hover:bg-slate-200 text-slate-600 cursor-pointer"
-            >
-              {isExpanded ? (
-                <ChevronDown className="w-4 h-4" />
-              ) : (
-                <ChevronRight className="w-4 h-4" />
-              )}
-            </button>
-          ) : (
-            <span className="w-5 inline-block text-center text-slate-300">•</span>
-          )}
-
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-mono font-bold text-slate-900">{node.lot.lotId}</span>
-              <span aria-hidden="true" className="text-slate-300">·</span>
-              <span className="font-mono text-slate-500">{node.lot.itemCode}</span>
-              <span aria-hidden="true" className="text-slate-300">·</span>
-              <span className="font-semibold text-slate-700">{node.opLabel}</span>
-              {node.lot.status === 'Rework' && (
-                <span className="font-semibold text-amber-800">· Rework Hold</span>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-500 font-mono mt-0.5 tabular-nums">
-              Lot Initial: {formatQty(node.lot.initialQty, node.lot.uom)} {node.lot.uom} ·{' '}
-              <strong className="text-blue-800">
-                Active here: {formatQty(node.nodeActiveQty, node.lot.uom)} {node.lot.uom}
-              </strong>
-              {node.lot.deliveredQty > 0 && ` · Delivered: ${formatQty(node.lot.deliveredQty, node.lot.uom)}`}
-              {node.lot.scrapQty > 0 && ` · Scrap: ${formatQty(node.lot.scrapQty, node.lot.uom)}`}
-              {node.lot.returnedQty > 0 && ` · Returned: ${formatQty(node.lot.returnedQty, node.lot.uom)}`}
-            </p>
-          </div>
-        </div>
-
-        {canMove && node.nodeActiveQty > 0 && (
-          <button
-            type="button"
-            onClick={() => onMoveLot(node.lot.lotId)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer shrink-0"
-          >
-            <ArrowRightLeft className="w-3 h-3" />
-            <span>Move Qty</span>
-          </button>
-        )}
-      </div>
-
-      {hasChildren &&
-        isExpanded &&
-        node.children.map((child) => (
-          <LotTreeRow
-            key={child.lot.lotId}
-            node={child}
-            depth={depth + 1}
-            onMoveLot={onMoveLot}
-            canMove={canMove}
-            expandedIds={expandedIds}
-            toggleExpand={toggleExpand}
-          />
-        ))}
-    </div>
-  );
-}
+/** The name of a place in the work order: before the start, in an operation, or finished. */
+const placeName = (wo: WorkOrder, seq: number) =>
+  seq === 0 ? 'Waiting to start' : seq === 9999 ? 'Finished goods' : wo.routing.find((r) => r.seqNo === seq)?.opName || `Operation ${seq}`;
 
 export function MesPipelinePage() {
   const { user } = useAuth();
-  const {
-    state,
-    setActiveTab,
-    setSelectedWoId,
-    openMoveModal,
-    closeWorkOrder,
-    reconciliationAudit,
-    openOrderDetails,
-    canOpen,
-  } = useErp();
+  const { state, view, show, openMesForWorkOrder, openMoveModal, setIsNewOrderModalOpen, closeWorkOrder, reconciliationAudit, openOrderDetails, canOpen, can } = useErp();
 
-  const [section, setSection] = useState<WoViewSection>('execution');
-  const [showAllFyOrders, setShowAllFyOrders] = useState(false);
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [closureError, setClosureError] = useState<string | null>(null);
-  const [approverName, setApproverName] = useState(user?.displayName || 'Parth Javiya');
+  const wanted = view.id || state.selectedWoId;
+  const ofYear = state.workOrders.filter((w) => w.fy === state.selectedFy);
+  const wo = state.workOrders.find((w) => w.woNumber === wanted) || ofYear[0] || state.workOrders[0];
+  const section = SECTIONS.find((s) => s.id === view.section)?.id || 'production';
 
-  const role = user?.role || 'Operator';
-  const canManage = hasPermission(role, 'manage_production');
-  const canRecord = hasPermission(role, 'record_production');
-
-  const selectableWorkOrders = useMemo(() => {
-    if (showAllFyOrders) return state.workOrders;
-    const inFy = state.workOrders.filter((w) => w.fy === state.selectedFy);
-    return inFy.length > 0 ? inFy : state.workOrders;
-  }, [state.workOrders, state.selectedFy, showAllFyOrders]);
-
-  const wo = useMemo(
+  const figures = useMemo(
     () =>
-      selectableWorkOrders.find((w) => w.woNumber === state.selectedWoId) ||
-      selectableWorkOrders[0] ||
-      state.workOrders[0],
-    [selectableWorkOrders, state.selectedWoId, state.workOrders]
+      wo && {
+        stats: getWorkOrderCompletionStats(wo, state.jobLots, state.items),
+        parts: buildWorkOrderWipMatrix(wo, state.jobLots, state.items),
+        lots: buildLotTreesForWorkOrder(wo, state.jobLots, state.operations),
+        closing: getWorkOrderClosureReadiness(wo, state.jobLots, state.items),
+        history: state.lotTransactions.filter((t) => t.woNo === wo.woNumber),
+      },
+    [wo, state.jobLots, state.items, state.operations, state.lotTransactions]
   );
 
-  const woStats = useMemo(
-    () => (wo ? getWorkOrderCompletionStats(wo, state.jobLots, state.items) : null),
-    [wo, state.jobLots, state.items]
+  const newButton = can('manage_production') && (
+    <Btn tone="primary" className="px-4 sm:text-sm" onClick={() => setIsNewOrderModalOpen(true)}><Plus className="w-4 h-4" /> New Work Order</Btn>
   );
-
-  const order = state.customerOrders.find((o) => o.orderId === wo?.orderId);
-
-  const matrixRows = useMemo(
-    () => (wo ? buildWorkOrderWipMatrix(wo, state.jobLots, state.items) : []),
-    [wo, state.jobLots, state.items]
+  const title = (
+    <PageTitle title="Work orders" note="A work order makes one product in one batch. Record here what is done in each operation, and the material that is used.">
+      {newButton}
+    </PageTitle>
   );
-
-  const lotTrees = useMemo(
-    () => (wo ? buildLotTreesForWorkOrder(wo, state.jobLots, state.operations) : []),
-    [wo, state.jobLots, state.operations]
-  );
-
-  const woRootIdentities = useMemo(
-    () =>
-      wo ? reconciliationAudit.identities.filter((id) => id.woNo === wo.woNumber) : [],
-    [reconciliationAudit.identities, wo]
-  );
-
-  const closureReadiness = useMemo(
-    () => (wo ? getWorkOrderClosureReadiness(wo, state.jobLots, state.items) : null),
-    [wo, state.jobLots, state.items]
-  );
-
-  const woTransactions = useMemo(
-    () => (wo ? state.lotTransactions.filter((t) => t.woNo === wo.woNumber) : []),
-    [wo, state.lotTransactions]
-  );
-
-  const toggleExpand = (lotId: string) => {
-    setExpandedIds((prev) => ({
-      ...prev,
-      [lotId]: prev[lotId] === false,
-    }));
-  };
-
-  const handleCloseOrder = () => {
-    if (!wo) return;
-    const res = closeWorkOrder(wo.woNumber, approverName);
-    if (!res.ok) {
-      setClosureError(res.error || 'Closure requirements not met.');
-    } else {
-      setClosureError(null);
-    }
-  };
-
-  if (!wo || !woStats) {
+  if (!wo || !figures) {
     return (
-      <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-        No Work Orders available yet. Click &ldquo;New Work Order&rdquo; at the top right to create one.
+      <div className="space-y-5">
+        {title}
+        <Card><p className="text-sm text-slate-700">There is no work order yet. It is released in the customer order, under Production Schedule, after the plan is approved.</p></Card>
       </div>
     );
   }
 
+  const { stats, parts, lots, closing, history } = figures;
+  const itemName = (code: string) => state.items.find((i) => i.code === code)?.name || code;
+  const order = state.customerOrders.find((o) => o.orderId === wo.orderId);
+  const wrong = reconciliationAudit.identities.filter((x) => x.woNo === wo.woNumber && !x.isValid);
+  const canMove = can('record_production') && isOpenWorkOrder(wo);
+  const openSection = (id: Section) => show({ tab: 'mes', id: wo.woNumber, section: id });
+  const option = (w: WorkOrder) => (
+    <option key={w.woNumber} value={w.woNumber}>
+      {w.woNumber}: {w.customer}, {formatQty(w.requiredQty, w.uom)} {itemName(w.productCode)}
+    </option>
+  );
+  const others = state.workOrders.filter((w) => w.fy !== state.selectedFy);
+
+  const places: Array<{ key: string; name: string; note?: string; qty: (p: PartMatrixRow) => number; rework?: (p: PartMatrixRow) => number }> = [
+    { key: 'free', name: placeName(wo, 0), qty: (p) => p.freeQty },
+    ...wo.routing.map((s) => ({
+      key: String(s.seqNo),
+      name: `${s.seqNo}. ${s.opName}`,
+      note: `${state.machines.find((m) => m.id === s.workCentre)?.name || s.workCentre}, ${s.cycleTimePerPcSec} s per unit, ${s.manpowerCount || 1} ${(s.manpowerCount || 1) === 1 ? 'worker' : 'workers'}`,
+      qty: (p: PartMatrixRow) => p.wipByOp[s.seqNo] || 0,
+      rework: (p: PartMatrixRow) => p.reworkByOp[s.seqNo] || 0,
+    })),
+    { key: 'done', name: placeName(wo, 9999), qty: (p) => p.deliveredQty },
+    { key: 'scrap', name: 'Rejected', qty: (p) => p.scrapQty },
+    { key: 'returned', name: 'Returned to the store', qty: (p) => p.returnedQty },
+  ];
+
   return (
     <div className="space-y-5">
-      {/* Page Title & Quick Product Link */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Work Orders & WIP Tracking
-          </h2>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Track part quantities across every making process and move lots forward in one click.
-          </p>
-        </div>
+      {title}
 
-        {canManage && canOpen('products') && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('products')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer self-start sm:self-auto whitespace-nowrap"
-          >
-            <Layers className="w-4 h-4" />
-            <span>Add / Edit Products & Processes</span>
-          </button>
-        )}
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="Work order" className="flex-1 basis-72 max-w-3xl">
+          <select id="wo-wip-select" value={wo.woNumber} onChange={(e) => openMesForWorkOrder(e.target.value)} className={`${inputClass} font-semibold`}>
+            {ofYear.length > 0 && <optgroup label={state.selectedFy}>{ofYear.map(option)}</optgroup>}
+            {others.length > 0 && <optgroup label="Other years">{others.map(option)}</optgroup>}
+          </select>
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          {order && canOpen('orders') && <Btn onClick={() => openOrderDetails(order.orderId, 'schedule')}>Open order {order.orderId}</Btn>}
+          {canMove && <Btn onClick={() => openMoveModal(wo.woNumber)}><ArrowRightLeft className="w-4 h-4" /> Move units</Btn>}
+        </div>
       </div>
 
-      {/* Work Order Picker & Summary Strip */}
-      <section className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-          <div className="flex flex-wrap items-end gap-4 flex-1">
-            <div className="min-w-[260px] flex-1 max-w-md">
-              <label htmlFor="wo-wip-select" className="block text-xs font-semibold text-slate-600 mb-1">
-                Select Work Order
-              </label>
-              <select
-                id="wo-wip-select"
-                value={wo.woNumber}
-                onChange={(e) => {
-                  setSelectedWoId(e.target.value);
-                  setClosureError(null);
-                }}
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                {selectableWorkOrders.map((item) => (
-                  <option key={item.woNumber} value={item.woNumber}>
-                    {item.woNumber} · {item.customer} ({item.productCode})
-                  </option>
-                ))}
-              </select>
-            </div>
+      <dl className="flex flex-wrap items-center gap-x-6 gap-y-1.5 text-xs [&_dt]:text-slate-600 [&_dd]:font-semibold [&>div]:flex [&>div]:gap-1.5">
+        <div><dt>Status</dt><dd className={`border rounded-md px-2 ${getStatusStyle(wo.status)}`}>{wo.status}</dd></div>
+        <div><dt>Product</dt><dd>{itemName(wo.productCode)}</dd></div>
+        <div><dt>Batch</dt><dd>{wo.batchNumber}</dd></div>
+        {wo.soRef && wo.soRef !== wo.orderId && <div><dt>Reference</dt><dd>{wo.soRef}</dd></div>}
+        <div><dt>Created</dt><dd>{formatDateDDMMMYYYY(wo.createdAt)}</dd></div>
+        <div><dt>Supervisor</dt><dd>{wo.supervisor}</dd></div>
+      </dl>
 
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 pb-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showAllFyOrders}
-                onChange={(e) => setShowAllFyOrders(e.target.checked)}
-              />
-              <span>Show prior FY orders</span>
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <span
-              className={`border text-xs font-semibold px-2.5 py-1.5 rounded-md ${getStatusStyle(
-                wo.status
-              )}`}
-            >
-              {wo.status}
+      <section className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3" aria-label="Units of this work order">
+        <Stat label="Needed" value={`${formatQty(wo.requiredQty, wo.uom)} ${wo.uom}`} />
+        <Stat label="Waiting to start" value={formatQty(stats.freeQty, wo.uom)} onClick={() => openSection('units')} />
+        <Stat label="In work" value={formatQty(stats.wipQty, wo.uom)} note={`Worth ${formatINR(stats.wipValueInr)}`} onClick={() => openSection('units')} />
+        <Stat label="Finished" value={formatQty(stats.completedQty, wo.uom)} note={`${stats.completionPct}% of the needed quantity`} tone="text-emerald-700" onClick={() => openSection('units')} />
+        <Stat label="Rejected" value={formatQty(stats.scrapQty, wo.uom)} tone={stats.scrapQty > 0 ? 'text-rose-700' : undefined} onClick={() => openSection('close')} />
+        <Stat
+          label="Unit count"
+          value={
+            <span className="inline-flex items-center gap-1.5">
+              {wrong.length === 0 ? <CircleCheckBig className="w-5 h-5 text-emerald-700" /> : <TriangleAlert className="w-5 h-5 text-rose-700" />}
+              {wrong.length === 0 ? 'Correct' : 'Wrong'}
             </span>
-            {order && <Btn onClick={() => openOrderDetails(order.orderId, 'schedule')}>{order.orderId}</Btn>}
-            {canRecord && isOpenWorkOrder(wo) && (
-              <button
-                type="button"
-                onClick={() => openMoveModal(wo.woNumber)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
-              >
-                <ArrowRightLeft className="w-4 h-4" />
-                <span>Move Quantity</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Clean 4-Metric Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-slate-100 text-xs">
-          <div>
-            <p className="text-slate-500">Customer & Date</p>
-            <p className="font-semibold text-slate-900 mt-0.5 truncate">{wo.customer}</p>
-            <p className="font-mono text-slate-500">
-              {wo.soRef} · {formatDateDDMMMYYYY(wo.createdAt)}
-            </p>
-          </div>
-          <div>
-            <p className="text-slate-500">Order Qty</p>
-            <p className="font-mono font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
-              {formatQty(wo.requiredQty, wo.uom)} {wo.uom}
-            </p>
-            <p className="text-slate-500">{wo.parts.length} tracked part(s)</p>
-          </div>
-          <div>
-            <p className="text-slate-500">Completed (Final Op)</p>
-            <p className="font-mono font-bold text-emerald-700 text-sm mt-0.5 tabular-nums">
-              {formatQty(woStats.completedQty, wo.uom)} {wo.uom} ({woStats.completionPct}%)
-            </p>
-            <p className="text-slate-500">Cleared last process only</p>
-          </div>
-          <div>
-            <p className="text-slate-500">Active WIP Value</p>
-            <p className="font-mono font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
-              ₹{woStats.wipValueInr.toLocaleString('en-IN')}
-            </p>
-            <p className="text-slate-500">Excludes FG & scrap</p>
-          </div>
-        </div>
-
-        {/* Concise Reconciliation Identity Check */}
-        <div className="space-y-1.5 pt-2 border-t border-slate-100">
-          {woRootIdentities.map((id) => (
-            <div
-              key={id.rootLotId}
-              className={`flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums ${
-                id.isValid ? 'text-emerald-800' : 'text-rose-800 font-bold bg-rose-50 p-2 rounded-lg'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                {id.isValid ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                ) : (
-                  <ShieldAlert className="w-4 h-4 text-rose-700 shrink-0" />
-                )}
-                <span>
-                  {id.rootLotId} ({id.itemCode}): Free {formatQty(id.freeQty, id.uom)} + WIP{' '}
-                  {formatQty(id.wipQty, id.uom)} + Scrap {formatQty(id.scrapQty, id.uom)} + Delivered{' '}
-                  {formatQty(id.deliveredQty, id.uom)} + Returned {formatQty(id.returnedQty, id.uom)} ={' '}
-                  <strong>{formatQty(id.accountedTotal, id.uom)}</strong> /{' '}
-                  {formatQty(id.originalQty, id.uom)} {id.uom}
-                </span>
-              </span>
-              <span className="font-semibold">
-                {id.isValid ? 'Reconciled' : `Mismatch (${id.diff})`}
-              </span>
-            </div>
-          ))}
-        </div>
+          }
+          note="All units together must give what was started"
+        />
       </section>
+      {wrong.map((x) => (
+        <Notice key={x.rootLotId} tone="error">
+          <strong>{itemName(x.itemCode)}, lot {x.rootLotId}:</strong> {formatQty(x.accountedTotal, x.uom)} of {formatQty(x.originalQty, x.uom)} {x.uom} are found. Check the last moves of this work order under Close and history.
+        </Notice>
+      ))}
 
-      {/* Clean 3-Button View Switcher (Eliminates Vertical Overload) */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg max-w-full overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setSection('execution')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              section === 'execution' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Play className="w-4 h-4" />
-            <span>1. Production</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection('matrix')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              section === 'matrix'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Table2 className="w-4 h-4" />
-            <span>2. WIP Matrix</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection('tree')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              section === 'tree'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <GitBranch className="w-4 h-4" />
-            <span>3. Lot Tree ({lotTrees.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSection('closure-logs')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-              section === 'closure-logs'
-                ? 'bg-white text-slate-900 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <History className="w-4 h-4" />
-            <span>4. Close Order & Logs ({woTransactions.length})</span>
-          </button>
-        </div>
+      <SubTabs label="Parts of the work order" items={SECTIONS} value={section} onChange={openSection} />
 
-        <CellColorKey compact />
-      </div>
-
-      {section === 'execution' && (
+      {section === 'production' && (
         <div className="space-y-5">
-          {order && (
-            <div className="space-y-2">
-              <p className="text-xs text-slate-600">
-                Totals and material below cover the whole order <strong className="font-mono">{order.orderId}</strong>. The operations are of this work order.
-              </p>
+          <OperationsPanel key={wo.woNumber} wo={wo} />
+          {order && isOpenWorkOrder(wo) && <MaterialActions key={`m-${wo.woNumber}`} order={order} wo={wo} />}
+          {order && <ConsumptionPanel order={order} />}
+          {order ? (
+            <div className="space-y-3">
+              <h3 className="text-base font-bold text-slate-900">The whole order {order.orderId}: actual and plan</h3>
               <ExecutionSummary order={order} />
             </div>
+          ) : (
+            <Notice action={canOpen('materials') ? <Btn onClick={() => show({ tab: 'materials' })}>Open Stock &amp; Wastage</Btn> : undefined}>
+              This work order has no customer order. Enter its material and wastage on the page Stock &amp; Wastage.
+            </Notice>
           )}
-          <OperationsPanel key={wo.woNumber} wo={wo} />
-          {order && <ConsumptionPanel order={order} />}
-          {order && !['Closed', 'Cancelled'].includes(wo.status) && <MaterialActions key={`m-${wo.woNumber}`} order={order} wo={wo} />}
-          {!order && <p className="text-xs text-slate-600">This work order has no customer order. Post its material on the Inventory screen.</p>}
         </div>
       )}
 
-      {/* WORK ORDER WIP MATRIX */}
-      {section === 'matrix' && (
-        <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Work Order WIP Matrix — Parts × Making Processes
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Shows where every piece sits right now. Every row reconciles to Required Qty.
-              </p>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                  <th className="py-3 px-3 sticky left-0 bg-slate-50 z-10 min-w-[190px]">
-                    Part / Product
-                  </th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Required</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Free Stock</th>
-                  {wo.routing.map((step) => (
-                    <th
-                      key={step.seqNo}
-                      className="py-3 px-3 text-right whitespace-nowrap min-w-[125px]"
-                      title={`${step.opName} · ${step.workCentre}`}
-                    >
-                      <div className="font-mono text-slate-900">{step.opCode}</div>
-                      <div className="font-normal text-[11px] text-slate-600 truncate max-w-[120px]">
-                        {step.opName}
-                      </div>
-                      <div className="font-mono font-normal text-[10px] text-slate-400">
-                        {step.cycleTimePerPcSec}s · {step.manpowerCount || 1}w
-                      </div>
-                    </th>
-                  ))}
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Completed (FG)</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Scrap</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Returned</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Row Total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {matrixRows.map((row) => (
-                  <tr key={row.itemCode} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-3 sticky left-0 bg-white z-10 border-r border-slate-100">
-                      <p className="font-mono font-bold text-slate-900">{row.itemCode}</p>
-                      <p className="text-slate-600 truncate max-w-[190px]">{row.itemName}</p>
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
-                      {formatQty(row.requiredQty, row.uom)} {row.uom}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                        row.freeQty > 0 ? 'text-sky-800 font-bold' : 'text-slate-300'
-                      }`}
-                    >
-                      {formatQty(row.freeQty, row.uom)}
-                    </td>
-                    {wo.routing.map((step) => {
-                      const qty = row.wipByOp[step.seqNo] || 0;
-                      const rwQty = row.reworkByOp[step.seqNo] || 0;
-                      return (
-                        <td
-                          key={step.seqNo}
-                          className={`py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                            qty > 0 ? 'bg-blue-50/50 text-blue-900 font-bold' : 'text-slate-300'
-                          }`}
-                        >
-                          {formatQty(qty, row.uom)}
-                          {rwQty > 0 && (
-                            <span className="block text-[10px] text-amber-700">
-                              ({formatQty(rwQty, row.uom)} rw)
-                            </span>
-                          )}
-                        </td>
-                      );
-                    })}
-                    <td
-                      className={`py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                        row.deliveredQty > 0 ? 'text-emerald-700 font-bold' : 'text-slate-300'
-                      }`}
-                    >
-                      {formatQty(row.deliveredQty, row.uom)}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                        row.scrapQty > 0 ? 'text-rose-700 font-bold' : 'text-slate-300'
-                      }`}
-                    >
-                      {formatQty(row.scrapQty, row.uom)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-500">
-                      {formatQty(row.returnedQty, row.uom)}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
-                        row.reconciles
-                          ? getCellKindStyle('formula')
-                          : 'bg-rose-100 text-rose-900 font-bold'
-                      }`}
-                    >
-                      {formatQty(row.rowTotal, row.uom)} / {formatQty(row.requiredQty, row.uom)}
-                    </td>
-                  </tr>
+      {section === 'units' && (
+        <Card title="Where the units are now">
+          <DataTable
+            rows={places}
+            rowKey={(p) => p.key}
+            empty=""
+            columns={[
+              { label: 'Place', render: (p) => <><strong>{p.name}</strong>{p.note && <span className="block font-normal text-slate-600">{p.note}</span>}</> },
+              ...parts.map((part) => ({
+                label: `${part.itemName} (${part.uom})`,
+                num: true,
+                render: (p: (typeof places)[number]) => {
+                  const qty = p.qty(part);
+                  const rework = p.rework?.(part) || 0;
+                  return qty > 0 ? <strong>{formatQty(qty, part.uom)}{rework > 0 && <span className="block font-normal text-amber-900">{formatQty(rework, part.uom)} for rework</span>}</strong> : <span className="text-slate-600">0</span>;
+                },
+              })),
+            ]}
+            footer={
+              <tr>
+                <td className="py-2.5 px-2.5">Total</td>
+                {parts.map((p) => (
+                  <td key={p.itemCode} data-label={p.itemName} className={`py-2.5 px-2.5 text-right tabular-nums ${p.reconciles ? '' : 'text-rose-700'}`}>
+                    {formatQty(p.rowTotal, p.uom)} of {formatQty(p.requiredQty, p.uom)}
+                  </td>
                 ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+              </tr>
+            }
+          />
+        </Card>
       )}
 
-      {/* SECTION 2: DRILLABLE LOT TREE */}
-      {section === 'tree' && (
-        <section className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-          <div className="pb-3 border-b border-slate-100">
-            <h3 className="text-base font-bold text-slate-900">
-              Lot Lineage Tree ({wo.woNumber})
-            </h3>
-            <p className="text-xs text-slate-500">
-              Click any node&apos;s &ldquo;Move Qty&rdquo; button to advance part or all of that lot to the next making process.
-            </p>
-          </div>
-
-          <div className="space-y-3">
-            {lotTrees.length === 0 ? (
-              <p className="text-xs text-slate-500">No lots initialized on this order.</p>
-            ) : (
-              lotTrees.map((rootNode) => (
-                <LotTreeRow
-                  key={rootNode.lot.lotId}
-                  node={rootNode}
-                  depth={0}
-                  canMove={canRecord && isOpenWorkOrder(wo)}
-                  onMoveLot={(lotId) => openMoveModal(wo.woNumber, lotId)}
-                  expandedIds={expandedIds}
-                  toggleExpand={toggleExpand}
-                />
-              ))
-            )}
-          </div>
-        </section>
+      {section === 'lots' && (
+        <Card title={`Lots of ${wo.woNumber}`} note="When only a part of a lot moves on, those units get a lot number of their own. It is shown below the lot they came from.">
+          {lots.length === 0 && <p className="text-sm text-slate-700">This work order has no lots.</p>}
+          {lots.map((node) => (
+            <LotRow key={node.lot.lotId} node={node} depth={0} itemName={itemName} onMove={canMove ? (lotId) => openMoveModal(wo.woNumber, lotId) : undefined} />
+          ))}
+        </Card>
       )}
 
-      {/* SECTION 3: ORDER CLOSURE GATE + TRANSACTION LOGS */}
-      {section === 'closure-logs' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {closureReadiness && (
-            <section className="xl:col-span-5 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-              <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
-                <Lock className="w-4 h-4 text-slate-700" />
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">Order Approval & Closure</h3>
-                  <p className="text-xs text-slate-500">
-                    Closable when Completed + Rejected + Returned = Required for every part.
-                  </p>
-                </div>
-              </div>
-
-              {closureError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900 font-medium"
-                >
-                  {closureError}
-                </div>
-              )}
-
-              <div className="space-y-2.5">
-                {closureReadiness.partChecks.map((pc) => (
-                  <div
-                    key={pc.itemCode}
-                    className="rounded-lg border border-slate-200 p-3 text-xs space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2 font-semibold">
-                      <span className="font-mono text-slate-900">
-                        {pc.itemCode} · {pc.itemName}
-                      </span>
-                      <span
-                        className={`font-mono ${
-                          pc.shortQty === 0 ? 'text-emerald-700' : 'text-rose-700'
-                        }`}
-                      >
-                        {pc.shortQty === 0
-                          ? 'Ready'
-                          : `Short ${formatQty(pc.shortQty, pc.uom)} ${pc.uom}`}
-                      </span>
-                    </div>
-                    <p className="font-mono text-[11px] text-slate-600 tabular-nums">
-                      Done {formatQty(pc.completedQty, pc.uom)} + Scrap{' '}
-                      {formatQty(pc.rejectedQty, pc.uom)} + Ret{' '}
-                      {formatQty(pc.returnedQty, pc.uom)} ={' '}
-                      <strong>{formatQty(pc.accountedQty, pc.uom)}</strong> /{' '}
-                      {formatQty(pc.requiredQty, pc.uom)} {pc.uom}
-                    </p>
-                  </div>
-                ))}
-              </div>
-
-              {wo.status === 'Cancelled' ? (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-                  Cancelled with its customer order. Nothing more can be recorded.
-                </div>
-              ) : wo.status === 'Closed' ? (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-                  Closed on <strong>{formatDateDDMMMYYYY(wo.closedAt)}</strong> · Approved by{' '}
-                  <strong>{wo.approvedBy || wo.supervisor}</strong>
-                </div>
-              ) : (
-                canManage && (
-                  <div className="space-y-3 pt-2 border-t border-slate-100">
-                    <div>
-                      <label
-                        htmlFor="close-approver"
-                        className="block text-xs font-semibold text-slate-700 mb-1"
-                      >
-                        Closure Approver
-                      </label>
-                      <input
-                        id="close-approver"
-                        type="text"
-                        value={approverName}
-                        onChange={(e) => setApproverName(e.target.value)}
-                        className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCloseOrder}
-                      className={`w-full py-2 px-4 rounded-lg text-xs sm:text-sm font-semibold cursor-pointer ${
-                        closureReadiness.canClose
-                          ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                          : 'bg-slate-200 hover:bg-slate-300 text-slate-800'
-                      }`}
-                    >
-                      Approve & Close Work Order
-                    </button>
-                  </div>
-                )
-              )}
-            </section>
-          )}
-
-          <section className="xl:col-span-7 bg-white rounded-xl border border-slate-200 overflow-hidden">
-            <div className="p-4 sm:p-5 border-b border-slate-200">
-              <h3 className="text-base font-bold text-slate-900">
-                Movement History ({woTransactions.length})
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Immutable audit log with cycle time, manpower, and process-entry codes.
-              </p>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                    <th className="py-2.5 px-3">PE Code</th>
-                    <th className="py-2.5 px-3">From → To</th>
-                    <th className="py-2.5 px-3 text-right">Qty (OK / Rej / Rw)</th>
-                    <th className="py-2.5 px-3 text-right">Time & Workers</th>
-                    <th className="py-2.5 px-3">By</th>
-                    <th className="py-2.5 px-3">Date</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {woTransactions.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-6 text-center text-slate-500">
-                        No movements logged yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    woTransactions.map((t) => (
-                      <tr key={t.txnId} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                          <p className="font-bold text-slate-900">{t.peCode}</p>
-                          <p className="text-[11px] text-slate-500">{t.lotId}</p>
-                        </td>
-                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                          {t.fromOp === 0 ? 'Free' : `Seq ${t.fromOp}`} →{' '}
-                          {t.toOp === 9999
-                            ? 'FG'
-                            : t.toOp === 0
-                            ? 'Returned'
-                            : `Seq ${t.toOp}`}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          <strong>{formatQty(t.qtyMoved, t.uom)}</strong> ({formatQty(t.qtyOk, t.uom)}/
-                          {formatQty(t.qtyRejected, t.uom)}/{formatQty(t.qtyRework, t.uom)})
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          {t.actualCycleSec}s · {t.actualSetupMin}m · {t.manpowerActual || 1}w
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">{t.operator}</td>
-                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
-                          {formatDateDDMMMYYYY(t.txnDate)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </div>
+      {section === 'close' && (
+        <>
+          <ClosingCard key={wo.woNumber} wo={wo} closing={closing} approver={user?.displayName || ''} canClose={can('manage_production')} onClose={(name) => closeWorkOrder(wo.woNumber, name)} />
+          <Card title={`Moves of this work order (${history.length})`} note="Moves are never changed or deleted.">
+            <DataTable
+              rows={history}
+              rowKey={(t) => t.txnId}
+              empty="Nothing was moved yet."
+              columns={[
+                { label: 'From and to', render: (t) => <><strong>{placeName(wo, t.fromOp)} → {t.toOp === 0 ? 'Store' : placeName(wo, t.toOp)}</strong><span className="block font-normal text-slate-600">{itemName(t.itemCode)}, {t.lotId}</span></> },
+                { label: 'Moved', num: true, render: (t) => `${formatQty(t.qtyMoved, t.uom)} ${t.uom}` },
+                { label: 'OK', num: true, render: (t) => formatQty(t.qtyOk, t.uom) },
+                { label: 'Rejected', num: true, render: (t) => <span className={t.qtyRejected > 0 ? 'font-bold text-rose-700' : ''}>{formatQty(t.qtyRejected, t.uom)}</span> },
+                { label: 'Rework', num: true, render: (t) => formatQty(t.qtyRework, t.uom) },
+                { label: 'Time', render: (t) => `${t.actualCycleSec} s per unit, ${t.actualSetupMin} min setup, ${t.manpowerActual || 1} ${(t.manpowerActual || 1) === 1 ? 'worker' : 'workers'}` },
+                { label: 'By', render: (t) => <span>{t.operator}<span className="block text-slate-600 whitespace-nowrap">{formatDateDDMMMYYYY(t.txnDate)}</span></span> },
+                { label: 'Entry', render: (t) => <span>{t.peCode}{t.remarks && <span className="block text-slate-600">{t.remarks}</span>}</span> },
+              ]}
+            />
+          </Card>
+        </>
       )}
     </div>
+  );
+}
+
+function LotRow({ node, depth, itemName, onMove }: { node: LotTreeNode; depth: number; itemName: (code: string) => string; onMove?: (lotId: string) => void }) {
+  const [open, setOpen] = useState(true);
+  const { lot, children, nodeActiveQty } = node;
+  const q = (n: number) => `${formatQty(n, lot.uom)} ${lot.uom}`;
+  const facts = [
+    `Started with ${q(lot.initialQty)}`,
+    lot.deliveredQty > 0 && `finished ${q(lot.deliveredQty)}`,
+    lot.scrapQty > 0 && `rejected ${q(lot.scrapQty)}`,
+    lot.returnedQty > 0 && `returned ${q(lot.returnedQty)}`,
+  ].filter(Boolean);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-slate-200 px-3 py-2 text-xs" style={{ marginLeft: `min(${depth * 1.25}rem, 20%)` }}>
+        {children.length > 0 && (
+          <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`Lots made from ${lot.lotId}`} className="inline-flex min-w-9 min-h-9 -ml-1.5 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 cursor-pointer">
+            {open ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          </button>
+        )}
+        <div className="min-w-0 flex-1 basis-40 sm:basis-56">
+          <p><strong>{itemName(lot.itemCode)}</strong> <span className="text-slate-600">{lot.lotId}</span></p>
+          <p className="text-slate-600">{facts.join(', ')}</p>
+        </div>
+        <p className="tabular-nums"><strong>{q(nodeActiveQty)}</strong> now in: {lot.currentOpSeq === 0 ? 'Waiting to start' : node.opLabel.replace(/^.* · /, '')}</p>
+        {lot.status === 'Rework' && <Badge className="bg-amber-50 text-amber-900 border-amber-300">Rework</Badge>}
+        {onMove && nodeActiveQty > 0 && <Btn onClick={() => onMove(lot.lotId)}><ArrowRightLeft className="w-3.5 h-3.5" /> Move units</Btn>}
+      </div>
+      {open && children.map((c) => <LotRow key={c.lot.lotId} node={c} depth={depth + 1} itemName={itemName} onMove={onMove} />)}
+    </div>
+  );
+}
+
+function ClosingCard({
+  wo,
+  closing,
+  approver,
+  canClose,
+  onClose,
+}: {
+  wo: WorkOrder;
+  closing: ReturnType<typeof getWorkOrderClosureReadiness>;
+  approver: string;
+  canClose: boolean;
+  onClose: (approvedBy: string) => { ok: boolean };
+}) {
+  const [name, setName] = useState(approver);
+  return (
+    <Card title="Close the work order" note="It can be closed when every unit is finished, rejected or returned.">
+      <DataTable
+        rows={closing.partChecks}
+        rowKey={(p) => p.itemCode}
+        empty=""
+        columns={[
+          { label: 'Product or part', render: (p) => <strong>{p.itemName}</strong> },
+          { label: 'Needed', num: true, render: (p) => `${formatQty(p.requiredQty, p.uom)} ${p.uom}` },
+          { label: 'Finished', num: true, render: (p) => formatQty(p.completedQty, p.uom) },
+          { label: 'Rejected', num: true, render: (p) => formatQty(p.rejectedQty, p.uom) },
+          { label: 'Returned', num: true, render: (p) => formatQty(p.returnedQty, p.uom) },
+          {
+            label: 'Result',
+            render: (p) =>
+              p.shortQty === 0 ? (
+                <span className="inline-flex items-center gap-1 text-emerald-800"><CircleCheckBig className="w-4 h-4" /> Complete</span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-amber-900"><TriangleAlert className="w-4 h-4" /> {formatQty(p.shortQty, p.uom)} {p.uom} still open</span>
+              ),
+          },
+        ]}
+      />
+      {wo.status === 'Cancelled' ? (
+        <p className="text-sm text-slate-700">Cancelled with its customer order. Nothing more can be recorded.</p>
+      ) : wo.status === 'Closed' ? (
+        <p className="text-sm text-slate-700">Closed on <strong>{formatDateDDMMMYYYY(wo.closedAt || '')}</strong>, approved by <strong>{wo.approvedBy || wo.supervisor}</strong>.</p>
+      ) : !closing.canClose ? (
+        <p className="text-sm text-slate-700">
+          Not ready yet: {closing.shortParts.map((p) => `${formatQty(p.shortQty, p.uom)} ${p.uom} of ${p.itemName}`).join(', ')} still open.
+        </p>
+      ) : (
+        canClose && (
+          <form className="flex flex-wrap items-end gap-3" onSubmit={(e) => { e.preventDefault(); onClose(name); }}>
+            <Field label="Approved by" required className="w-64">
+              <input id="close-approver" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} required />
+            </Field>
+            <Btn type="submit" tone="success">Approve &amp; Close Work Order</Btn>
+          </form>
+        )
+      )}
+    </Card>
   );
 }
