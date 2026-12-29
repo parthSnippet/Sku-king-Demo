@@ -17,6 +17,7 @@ export function MoveQuantityModal() {
     moveModalTarget,
     closeMoveModal,
     executeLotMove,
+    can,
   } = useErp();
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -56,6 +57,7 @@ export function MoveQuantityModal() {
   const [operator, setOperator] = useState<string>('');
   const [approvedBy, setApprovedBy] = useState<string>('');
   const [remarks, setRemarks] = useState<string>('');
+  const [overrideReason, setOverrideReason] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const activeEntry = useMemo(
@@ -88,6 +90,7 @@ export function MoveQuantityModal() {
     setOperator(user?.displayName || wo.operator);
     setApprovedBy(wo.supervisor);
     setRemarks('');
+    setOverrideReason('');
     setErrorMsg(null);
   }, [moveModalTarget, wo, movableLots, user?.displayName]);
 
@@ -145,8 +148,10 @@ export function MoveQuantityModal() {
 
   if (!moveModalTarget || !wo) return null;
 
+  const nextOp = activeEntry ? getNextOpSeqForLot(activeEntry.lot, wo) : toOp;
+  const outOfSequence = moveMode === 'forward' && toOp !== nextOp;
   const uom = activeEntry?.lot.uom || wo.uom;
-  const qtyStep = uom === 'pcs' ? 1 : 0.1;
+  const qtyStep = uom === 'pcs' ? 1 : 'any';
   const breakdownSum = Number(((qtyOk || 0) + (qtyRejected || 0) + (qtyRework || 0)).toFixed(4));
   const gap = Number(((qtyMoved || 0) - breakdownSum).toFixed(4));
   const isReconciled = moveMode === 'return' || Math.abs(gap) <= 0.001;
@@ -184,11 +189,14 @@ export function MoveQuantityModal() {
       approvedBy,
       remarks,
       isReturnToStore: moveMode === 'return',
+      overrideReason: outOfSequence ? overrideReason : undefined,
     });
 
     if (!res.ok) {
       setErrorMsg(res.error || 'Could not record lot movement.');
+      return;
     }
+    closeMoveModal();
   };
 
   return (
@@ -306,7 +314,7 @@ export function MoveQuantityModal() {
                 <input
                   id="mv-qty"
                   type="number"
-                  min={qtyStep}
+                  min={uom === 'pcs' ? 1 : 0.001}
                   max={activeEntry?.activeQty}
                   step={qtyStep}
                   value={qtyMoved}
@@ -442,7 +450,7 @@ export function MoveQuantityModal() {
                   id="mv-cycle"
                   type="number"
                   min={0}
-                  step={0.5}
+                  step="any"
                   value={actualCycleSec}
                   onChange={(e) => setActualCycleSec(Number(e.target.value))}
                   className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
@@ -458,7 +466,7 @@ export function MoveQuantityModal() {
                   id="mv-setup"
                   type="number"
                   min={0}
-                  step={1}
+                  step="any"
                   value={actualSetupMin}
                   onChange={(e) => setActualSetupMin(Number(e.target.value))}
                   className={`w-full rounded-lg border px-2.5 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 ${getCellKindStyle(
@@ -545,6 +553,19 @@ export function MoveQuantityModal() {
                 />
               </div>
             </div>
+
+            {outOfSequence && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                {can('approve_estimates') ? (
+                  <label>
+                    <span className="block font-semibold mb-1">This is not the next operation. Reason for changing the sequence</span>
+                    <input required value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} className="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm" />
+                  </label>
+                ) : (
+                  'This is not the next operation. Only a production manager or admin may change the sequence.'
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200">
               <button

@@ -95,7 +95,7 @@ export function AccessControlPage() {
           <p className="text-xs font-semibold text-amber-700">Super Admin / Admin</p>
           <p className="text-sm font-bold text-slate-900">Full Plant & Financial Control</p>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Accesses all 10 ERP modules, order P&L, procurement, audit logs, demo reset, and user management.
+            Accesses every ERP module, order P&L, procurement, audit logs, demo reset, and user management.
           </p>
         </div>
         <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5">
@@ -180,7 +180,7 @@ export function AccessControlPage() {
                   ))}
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  {ROLE_PERMISSIONS[newRole].length} permissions enabled
+                  {ROLE_PERMISSIONS[newRole].length} permission{ROLE_PERMISSIONS[newRole].length === 1 ? '' : 's'} enabled
                 </p>
               </div>
             </div>

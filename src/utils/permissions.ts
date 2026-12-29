@@ -2,10 +2,14 @@ import { ErpTab, UserRole } from '../types/erp';
 
 export type ErpPermission =
   | 'manage_orders'
+  | 'manage_estimates'
+  | 'approve_estimates'
+  | 'release_qc'
   | 'manage_products'
   | 'manage_inventory'
   | 'manage_procurement'
   | 'manage_production'
+  | 'record_production'
   | 'manage_workforce'
   | 'manage_qc'
   | 'manage_dispatch'
@@ -16,10 +20,14 @@ export type ErpPermission =
 
 const ALL_PERMISSIONS: ErpPermission[] = [
   'manage_orders',
+  'manage_estimates',
+  'approve_estimates',
+  'release_qc',
   'manage_products',
   'manage_inventory',
   'manage_procurement',
   'manage_production',
+  'record_production',
   'manage_workforce',
   'manage_qc',
   'manage_dispatch',
@@ -32,26 +40,28 @@ const ALL_PERMISSIONS: ErpPermission[] = [
 export const ROLE_PERMISSIONS: Record<UserRole, ErpPermission[]> = {
   'Super Admin': ALL_PERMISSIONS,
   Admin: ALL_PERMISSIONS,
-  'Order Manager': ['manage_orders', 'view_reports'],
+  'Order Manager': ['manage_orders', 'manage_estimates', 'view_reports'],
   'Purchase Manager': ['manage_procurement', 'manage_inventory', 'view_reports'],
   'Inventory Manager': ['manage_inventory', 'view_reports'],
-  'Production Manager': ['manage_production', 'manage_products', 'manage_workforce', 'manage_qc', 'view_reports'],
-  'Production Supervisor': ['manage_production', 'manage_workforce', 'view_reports'],
+  'Production Manager': ['manage_estimates', 'approve_estimates', 'release_qc', 'manage_production', 'record_production', 'manage_products', 'manage_workforce', 'manage_qc', 'view_reports'],
+  'Production Supervisor': ['manage_production', 'record_production', 'manage_workforce', 'view_reports'],
   Supervisor: [
+    'manage_estimates',
     'manage_orders',
     'manage_products',
     'manage_inventory',
     'manage_procurement',
     'manage_production',
+    'record_production',
     'manage_workforce',
     'manage_qc',
     'manage_dispatch',
     'view_reports',
   ],
-  'Quality Inspector': ['manage_qc', 'view_reports'],
+  'Quality Inspector': ['manage_qc', 'record_production', 'view_reports'],
   Accountant: ['manage_finance', 'view_reports'],
   'Dispatch Manager': ['manage_dispatch', 'view_reports'],
-  Operator: [],
+  Operator: ['record_production'],
 };
 
 export function hasPermission(role: UserRole | undefined, permission: ErpPermission): boolean {
@@ -68,6 +78,7 @@ export function getAllowedTabsForRole(role: UserRole): ErpTab[] {
     return [
       'dashboard',
       'orders',
+      'estimation',
       'mes',
       'products',
       'materials',
@@ -82,6 +93,7 @@ export function getAllowedTabsForRole(role: UserRole): ErpTab[] {
     return [
       'dashboard',
       'orders',
+      'estimation',
       'mes',
       'products',
       'materials',
@@ -92,7 +104,7 @@ export function getAllowedTabsForRole(role: UserRole): ErpTab[] {
     ];
   }
   if (role === 'Order Manager') {
-    return ['dashboard', 'orders', 'products', 'reports'];
+    return ['dashboard', 'orders', 'estimation', 'products', 'reports'];
   }
   if (role === 'Purchase Manager') {
     return ['dashboard', 'orders', 'materials', 'procurement', 'reports'];
@@ -101,13 +113,13 @@ export function getAllowedTabsForRole(role: UserRole): ErpTab[] {
     return ['dashboard', 'orders', 'materials', 'products', 'reports'];
   }
   if (role === 'Production Supervisor') {
-    return ['dashboard', 'orders', 'mes', 'workforce', 'machines-costing', 'reports'];
+    return ['dashboard', 'orders', 'estimation', 'mes', 'workforce', 'machines-costing', 'reports'];
   }
   if (role === 'Quality Inspector') {
     return ['dashboard', 'orders', 'mes', 'reports'];
   }
   if (role === 'Accountant') {
-    return ['dashboard', 'orders', 'procurement', 'machines-costing', 'reports'];
+    return ['dashboard', 'orders', 'estimation', 'procurement', 'machines-costing', 'reports'];
   }
   if (role === 'Dispatch Manager') {
     return ['dashboard', 'orders', 'materials', 'reports'];

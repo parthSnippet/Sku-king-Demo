@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   BarChart3,
+  Calculator,
   CheckCircle2,
   ClipboardList,
   Download,
@@ -43,8 +44,14 @@ const NAV_ITEMS: Array<{
   {
     id: 'orders',
     label: 'Customer Orders',
-    hint: 'Orders, MRP, QC & P&L',
+    hint: 'Customers, orders & delivery',
     icon: ClipboardList,
+  },
+  {
+    id: 'estimation',
+    label: 'Cost Estimation',
+    hint: 'Plan, cost & approve orders',
+    icon: Calculator,
   },
   {
     id: 'mes',
@@ -85,7 +92,7 @@ const NAV_ITEMS: Array<{
   {
     id: 'reports',
     label: 'Reports & Audit',
-    hint: '11 live ERP reports & CSV',
+    hint: '12 live ERP reports & CSV',
     icon: BarChart3,
   },
   {
@@ -102,6 +109,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
     state,
     activeTab,
     setActiveTab,
+    openOrderList,
     setSelectedFy,
     setIsNewOrderModalOpen,
     toasts,
@@ -124,9 +132,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const currentNav = visibleNavItems.find((item) => item.id === activeTab) || visibleNavItems[0];
   const canCreateWorkOrder = hasPermission(role, 'manage_production');
   const canResetData = isAdminRole(role);
+  const canExportData = hasPermission(role, 'view_reports');
 
   const handleNavClick = (tab: ErpTab) => {
-    setActiveTab(tab);
+    if (tab === 'orders') openOrderList();
+    else setActiveTab(tab);
     setMobileMenuOpen(false);
   };
 
@@ -260,7 +270,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
 
           {/* Explicit Export JSON / Import JSON Backup Controls */}
-          <div className="pt-4 border-t border-slate-800 space-y-2">
+          {canExportData && <div className="pt-4 border-t border-slate-800 space-y-2">
             <p className="px-1 text-xs font-medium text-slate-400">Snapshot Backup</p>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -271,14 +281,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <Download className="w-3.5 h-3.5" />
                 <span>Export JSON</span>
               </button>
-              <button
+              {canResetData && <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-700 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Import JSON</span>
-              </button>
+              </button>}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -288,7 +298,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 aria-label="Import ERP JSON backup"
               />
             </div>
-          </div>
+          </div>}
         </div>
 
         {/* Sidebar Footer */}

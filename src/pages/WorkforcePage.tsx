@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
+import { ReasonButton } from '../components/ui';
 import { useErp } from '../context/ErpContext';
 import { formatDateDDMMMYYYY, formatINR, TODAY_ISO } from '../data/initialErpData';
+import { Employee } from '../types/erp';
+import { isOpenWorkOrder } from '../utils/lotEngine';
 
 export function WorkforcePage() {
-  const { state, upsertEmployee, addLabourEntry } = useErp();
+  const { state, upsertEmployee, addLabourEntry, reverseEntry, can } = useErp();
 
   // Add / Edit Employee form
   const [editingEmpId, setEditingEmpId] = useState<string | undefined>(undefined);
@@ -12,18 +15,24 @@ export function WorkforcePage() {
   const [empDept, setEmpDept] = useState('Machining');
   const [empSkills, setEmpSkills] = useState('');
   const [empRate, setEmpRate] = useState<number>(200);
+  const [empStatus, setEmpStatus] = useState<Employee['status']>('Active');
   const [empShift, setEmpShift] = useState('Shift A (06:00 - 14:00)');
 
   // Add Labour log form
   const [labDate, setLabDate] = useState(TODAY_ISO);
   const [labEmpId, setLabEmpId] = useState(state.employees[0]?.id || '');
-  const [labWo, setLabWo] = useState(state.workOrders[0]?.woNumber || '');
+  const [labWo, setLabWo] = useState(state.workOrders.find(isOpenWorkOrder)?.woNumber || '');
   const [labOp, setLabOp] = useState('OP-03');
   const [labShift, setLabShift] = useState('Shift A (06:00 - 14:00)');
   const [labReg, setLabReg] = useState<number>(8);
   const [labOt, setLabOt] = useState<number>(0);
   const [labDoneQty, setLabDoneQty] = useState<number>(0);
 
+  const activeEmployees = state.employees.filter((em) => em.status === 'Active');
+  const openWorkOrders = state.workOrders.filter(isOpenWorkOrder);
+  const empId = activeEmployees.some((em) => em.id === labEmpId) ? labEmpId : activeEmployees[0]?.id || '';
+  const woNumber = openWorkOrders.some((w) => w.woNumber === labWo) ? labWo : openWorkOrders[0]?.woNumber || '';
+  const steps = openWorkOrders.find((w) => w.woNumber === woNumber)?.routing || [];
   const totalLabourCost = state.labourEntries.reduce((s, l) => s + l.totalCost, 0);
   const totalHours = state.labourEntries.reduce((s, l) => s + l.regularHours + l.overtimeHours, 0);
 
@@ -72,7 +81,7 @@ export function WorkforcePage() {
             onSubmit={(e) => {
               e.preventDefault();
               if (!empName.trim()) return;
-              upsertEmployee({
+              const res = upsertEmployee({
                 id: editingEmpId,
                 name: empName.trim(),
                 designation: empDesig.trim() || 'Operator',
@@ -80,9 +89,11 @@ export function WorkforcePage() {
                 skills: empSkills.trim() || 'General Production',
                 hourlyRate: empRate,
                 shift: empShift,
-                status: 'Active',
+                status: empStatus,
               });
+              if (!res.ok) return;
               setEditingEmpId(undefined);
+              setEmpStatus('Active');
               setEmpName('');
               setEmpDesig('');
               setEmpSkills('');
@@ -98,11 +109,16 @@ export function WorkforcePage() {
               <option value="Quality Control">Quality Control</option>
               <option value="Logistics">Logistics</option>
             </select>
-            <input type="number" min={50} value={empRate} onChange={(e) => setEmpRate(Number(e.target.value))} placeholder="₹/hr" aria-label="Hourly Rate" className="rounded border border-slate-300 px-2.5 py-1.5 font-mono" />
+            <input type="number" min={50} step="any" value={empRate} onChange={(e) => setEmpRate(Number(e.target.value))} placeholder="₹/hr" aria-label="Hourly Rate" className="rounded border border-slate-300 px-2.5 py-1.5 font-mono" />
             <select aria-label="Default Shift" value={empShift} onChange={(e) => setEmpShift(e.target.value)} className="col-span-2 rounded border border-slate-300 px-2.5 py-1.5">
               <option value="Shift A (06:00 - 14:00)">Shift A (06:00 - 14:00)</option>
               <option value="Shift B (14:00 - 22:00)">Shift B (14:00 - 22:00)</option>
               <option value="Shift C (22:00 - 06:00)">Shift C (22:00 - 06:00)</option>
+            </select>
+            <select aria-label="Employee status" value={empStatus} onChange={(e) => setEmpStatus(e.target.value as Employee['status'])} className="col-span-2 rounded border border-slate-300 px-2.5 py-1.5">
+              <option>Active</option>
+              <option>On Leave</option>
+              <option>Inactive</option>
             </select>
             <button type="submit" className="col-span-2 px-3 py-2 rounded bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer">
               {editingEmpId ? 'Update Employee' : 'Save Employee'}
@@ -128,6 +144,7 @@ export function WorkforcePage() {
                       setEmpSkills(em.skills);
                       setEmpRate(em.hourlyRate);
                       setEmpShift(em.shift);
+                      setEmpStatus(em.status);
                     }}
                     className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
                   >
@@ -146,13 +163,13 @@ export function WorkforcePage() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const woObj = state.workOrders.find((w) => w.woNumber === labWo);
+                const woObj = openWorkOrders.find((w) => w.woNumber === woNumber);
                 addLabourEntry({
                   date: labDate,
                   orderId: woObj?.orderId,
-                  woNumber: labWo,
-                  operationCode: labOp,
-                  employeeId: labEmpId,
+                  woNumber,
+                  operationCode: steps.some((r) => r.opCode === labOp) ? labOp : steps[0]?.opCode || labOp,
+                  employeeId: empId,
                   shift: labShift,
                   regularHours: labReg,
                   overtimeHours: labOt,
@@ -168,30 +185,32 @@ export function WorkforcePage() {
               </div>
               <div>
                 <label htmlFor="wf-emp" className="block font-semibold text-slate-600 mb-0.5">Employee</label>
-                <select id="wf-emp" value={labEmpId} onChange={(e) => setLabEmpId(e.target.value)} className="w-full rounded border border-slate-300 px-2 py-1.5">
-                  {state.employees.map((em) => <option key={em.id} value={em.id}>{em.name}</option>)}
+                <select id="wf-emp" value={empId} onChange={(e) => setLabEmpId(e.target.value)} className="w-full rounded border border-slate-300 px-2 py-1.5">
+                  {activeEmployees.map((em) => <option key={em.id} value={em.id}>{em.name}</option>)}
                 </select>
               </div>
               <div>
                 <label htmlFor="wf-wo" className="block font-semibold text-slate-600 mb-0.5">Work Order</label>
-                <select id="wf-wo" value={labWo} onChange={(e) => setLabWo(e.target.value)} className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono">
-                  {state.workOrders.map((w) => <option key={w.woNumber} value={w.woNumber}>{w.woNumber}</option>)}
+                <select id="wf-wo" value={woNumber} onChange={(e) => setLabWo(e.target.value)} className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono">
+                  {openWorkOrders.map((w) => <option key={w.woNumber} value={w.woNumber}>{w.woNumber}</option>)}
                 </select>
               </div>
               <div>
                 <label htmlFor="wf-op" className="block font-semibold text-slate-600 mb-0.5">Op Code</label>
-                <input id="wf-op" type="text" value={labOp} onChange={(e) => setLabOp(e.target.value)} className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
+                <select id="wf-op" value={steps.some((r) => r.opCode === labOp) ? labOp : steps[0]?.opCode} onChange={(e) => setLabOp(e.target.value)} className="w-full rounded border border-slate-300 px-2 py-1.5">
+                  {steps.map((r) => <option key={r.seqNo} value={r.opCode}>{r.opName}</option>)}
+                </select>
               </div>
               <div>
                 <label htmlFor="wf-hrs" className="block font-semibold text-slate-600 mb-0.5">Reg / OT Hrs</label>
                 <div className="grid grid-cols-2 gap-1">
-                  <input id="wf-hrs" type="number" min={0} step={0.5} value={labReg} onChange={(e) => setLabReg(Number(e.target.value))} className="w-full rounded border border-slate-300 px-1.5 py-1.5 font-mono" />
-                  <input type="number" min={0} step={0.5} value={labOt} onChange={(e) => setLabOt(Number(e.target.value))} aria-label="Overtime Hours" className="w-full rounded border border-slate-300 px-1.5 py-1.5 font-mono" />
+                  <input id="wf-hrs" type="number" min={0} step="any" value={labReg} onChange={(e) => setLabReg(Number(e.target.value))} className="w-full rounded border border-slate-300 px-1.5 py-1.5 font-mono" />
+                  <input type="number" min={0} step="any" value={labOt} onChange={(e) => setLabOt(Number(e.target.value))} aria-label="Overtime Hours" className="w-full rounded border border-slate-300 px-1.5 py-1.5 font-mono" />
                 </div>
               </div>
               <div>
                 <label htmlFor="wf-qty" className="block font-semibold text-slate-600 mb-0.5">Qty Done</label>
-                <input id="wf-qty" type="number" min={0} value={labDoneQty} onChange={(e) => setLabDoneQty(Number(e.target.value))} className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
+                <input id="wf-qty" type="number" min={0} step="any" value={labDoneQty} onChange={(e) => setLabDoneQty(Number(e.target.value))} className="w-full rounded border border-slate-300 px-2 py-1.5 font-mono" />
               </div>
               <div className="col-span-2 sm:col-span-4">
                 <label htmlFor="wf-shift" className="block font-semibold text-slate-600 mb-0.5">Shift</label>
@@ -215,6 +234,7 @@ export function WorkforcePage() {
                     <th className="py-2.5 px-3">WO / Order</th>
                     <th className="py-2.5 px-3 text-right">Hours</th>
                     <th className="py-2.5 px-3 text-right">Cost</th>
+                    <th className="py-2.5 px-3"><span className="sr-only">Action</span></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-mono">
@@ -225,6 +245,9 @@ export function WorkforcePage() {
                       <td className="py-2.5 px-3">{l.woNumber} ({l.operationCode})</td>
                       <td className="py-2.5 px-3 text-right">{l.regularHours}h + {l.overtimeHours}h OT</td>
                       <td className="py-2.5 px-3 text-right font-bold">{formatINR(l.totalCost)}</td>
+                      <td className="py-2.5 px-3 text-right font-sans">
+                        {l.reversed ? 'Reversed' : l.reversalOf ? 'Reversal' : can('manage_workforce') && <ReasonButton label="Reverse" title={`Reverse ${l.id}`} onConfirm={(r) => reverseEntry('labour', l.id, r)} />}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

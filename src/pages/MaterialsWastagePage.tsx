@@ -10,10 +10,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { CellColorKey } from '../components/CellColorKey';
+import { Allowed } from '../components/ui';
 import { useErp } from '../context/ErpContext';
 import {
   formatDateDDMMMYYYY,
   formatINR,
+  formatRate,
   formatQty,
 } from '../data/initialErpData';
 import { InventoryCategory, InventoryTxnType, Uom } from '../types/erp';
@@ -23,8 +25,10 @@ import {
   computeThreeBucketStock,
   getCellKindStyle,
   getLatestBomForItem,
+  isOpenWorkOrder,
   roundByUom,
 } from '../utils/lotEngine';
+import { availableStock, isLowStock, newestTransactions } from '../utils/orderProgress';
 
 const INVENTORY_CATEGORIES: InventoryCategory[] = [
   'Raw Materials',
@@ -59,7 +63,11 @@ export function MaterialsWastagePage() {
     deleteInventoryItem,
     createPurchaseRequisition,
     openOrderDetails,
+    can,
   } = useErp();
+  const mayStock = can('manage_inventory');
+  const mayDelete = mayStock || can('manage_products');
+  const mayRequest = mayStock || can('manage_procurement') || can('manage_production') || can('manage_estimates');
 
   const [invView, setInvView] = useState<'overview' | 'operations' | 'mrp'>('overview');
   const [bucketFilter, setBucketFilter] = useState<'ALL' | 'raw' | 'part' | 'finished'>('ALL');
@@ -78,7 +86,7 @@ export function MaterialsWastagePage() {
 
   // Scope Work Order selector to selectedFy (with fallback to all if FY empty)
   const fyWorkOrders = useMemo(() => {
-    const list = state.workOrders.filter((w) => w.fy === state.selectedFy && w.status !== 'Closed');
+    const list = state.workOrders.filter((w) => w.fy === state.selectedFy && isOpenWorkOrder(w));
     return list.length > 0 ? list : state.workOrders;
   }, [state.workOrders, state.selectedFy]);
 
@@ -98,10 +106,10 @@ export function MaterialsWastagePage() {
   const [selectedItemCode, setSelectedItemCode] = useState(
     issuableItems[0]?.code || 'SKP-RM-00001'
   );
-  const [openingQty, setOpeningQty] = useState<number>(420);
-  const [additionalQty, setAdditionalQty] = useState<number>(65);
-  const [returnedQty, setReturnedQty] = useState<number>(18);
-  const [wastageQty, setWastageQty] = useState<number>(12);
+  const [openingQty, setOpeningQty] = useState<number>(0);
+  const [additionalQty, setAdditionalQty] = useState<number>(0);
+  const [returnedQty, setReturnedQty] = useState<number>(0);
+  const [wastageQty, setWastageQty] = useState<number>(0);
   const [scrapType, setScrapType] = useState('Reusable Scrap (Trim Regrind)');
 
   const selectedItem = useMemo(
@@ -152,7 +160,7 @@ export function MaterialsWastagePage() {
     }> = [];
     for (const o of state.customerOrders) {
       if (closed.has(o.status)) continue;
-      const calc = calculateOrderMrp(o, state.items, state.customerOrders);
+      const calc = calculateOrderMrp(o, state);
       for (const row of calc) {
         list.push({
           orderId: o.orderId,
@@ -170,12 +178,11 @@ export function MaterialsWastagePage() {
       }
     }
     return list;
-  }, [state.customerOrders, state.items]);
+  }, [state]);
 
   const filteredTxns = useMemo(() => {
     const q = txnSearch.trim().toLowerCase();
-    return [...state.inventoryTransactions]
-      .reverse()
+    return newestTransactions(state)
       .filter((t) => {
         if (!q) return true;
         const itemName = state.items.find((i) => i.code === t.itemCode)?.name || '';
@@ -188,7 +195,7 @@ export function MaterialsWastagePage() {
           t.remarks.toLowerCase().includes(q)
         );
       });
-  }, [state.inventoryTransactions, state.items, txnSearch]);
+  }, [state, txnSearch]);
 
   // Material consumption preview (Bug 5 fix: deduct consumed ONCE)
   const preview = useMemo(() => {
@@ -276,7 +283,7 @@ export function MaterialsWastagePage() {
     }
   };
 
-  const qtyStep = selectedItem?.uom === 'pcs' ? 1 : 0.1;
+  const qtyStep = selectedItem?.uom === 'pcs' ? 1 : 'any';
   const shortageCount = mrpRows.filter((r) => r.shortageQty > 0).length;
 
   return (
@@ -342,10 +349,10 @@ export function MaterialsWastagePage() {
             <PackageCheck className="w-4 h-4 text-blue-700" />
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                Inventory in Three Buckets (Free / Allocated to Orders / WIP by Stage)
+                Stock, reservations and work in progress
               </h3>
               <p className="text-xs text-slate-500">
-                Allocated = Free Ready queue on open orders; WIP by Stage = quantities active in shopfloor operations.
+                Available = physical stock less what is reserved for approved orders.
               </p>
             </div>
           </div>
@@ -393,45 +400,51 @@ export function MaterialsWastagePage() {
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                <th className="py-3 px-4">Item & UOM</th>
-                <th className="py-3 px-4 text-right whitespace-nowrap bg-sky-50/60">
-                  1. Free (Warehouse)
+                <th className="py-3 px-1.5">Item & UOM</th>
+                <th className="py-3 px-1.5 text-right whitespace-nowrap bg-sky-50/60">
+                  1. Physical stock
                 </th>
-                <th className="py-3 px-4 text-right whitespace-nowrap bg-blue-50/60">
-                  2. Allocated to Orders
+                <th className="py-3 px-1.5 text-right whitespace-nowrap bg-sky-50/60">Reserved</th>
+                <th className="py-3 px-1.5 text-right whitespace-nowrap bg-sky-50/60">Available</th>
+                <th className="py-3 px-1.5 text-right bg-blue-50/60">
+                  2. Released to shop floor
                 </th>
-                <th className="py-3 px-4 bg-amber-50/50">3. WIP by Stage</th>
-                <th className="py-3 px-4 text-right whitespace-nowrap">Total Tracked</th>
-                <th className="py-3 px-4 text-right whitespace-nowrap">Receive Stock</th>
+                <th className="py-3 px-1.5 bg-amber-50/50">3. WIP by Stage</th>
+                <th className="py-3 px-1.5 text-right whitespace-nowrap">Total Tracked</th>
+                <th className="py-3 px-1.5 text-right whitespace-nowrap">Receive Stock</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {stockBuckets.map((row) => {
-                const step = row.item.uom === 'pcs' ? 1 : 0.1;
+                const step = row.item.uom === 'pcs' ? 1 : 'any';
                 const addVal = restockInputs[row.item.code] ?? (row.item.uom === 'pcs' ? 100 : 250);
                 return (
                   <tr key={row.item.code} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-1.5">
                       <p className="font-mono font-bold text-slate-900">{row.item.code}</p>
-                      <p className="text-slate-700 truncate max-w-[230px]">{row.item.name}</p>
+                      <p className="text-slate-700 truncate max-w-[200px]">{row.item.name}</p>
                       <p className="text-[11px] text-slate-500">
                         {row.item.warehouse} · Min {formatQty(row.item.minStock, row.item.uom)}{' '}
                         {row.item.uom}
                       </p>
                     </td>
-                    <td
-                      className={`py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap ${
-                        row.freeWarehouseQty < row.item.minStock
-                          ? 'text-rose-700 font-bold bg-rose-50/40'
-                          : 'text-slate-900 font-semibold'
-                      }`}
-                    >
+                    <td className="py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-900 font-semibold">
                       {formatQty(row.freeWarehouseQty, row.item.uom)} {row.item.uom}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap text-blue-900 font-semibold">
+                    <td className="py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap">
+                      {formatQty(row.item.reservedStock || 0, row.item.uom)}
+                    </td>
+                    <td
+                      className={`py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap font-bold ${
+                        isLowStock(row.item) ? 'text-rose-700 bg-rose-50/40' : ''
+                      }`}
+                    >
+                      {formatQty(availableStock(row.item), row.item.uom)}
+                    </td>
+                    <td className="py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-blue-900 font-semibold">
                       {formatQty(row.allocatedToOrdersQty, row.item.uom)} {row.item.uom}
                     </td>
-                    <td className="py-3 px-4 min-w-[220px]">
+                    <td className="py-3 px-1.5 min-w-[220px]">
                       {row.wipTotalQty === 0 ? (
                         <span className="text-slate-400 font-mono">0 {row.item.uom}</span>
                       ) : (
@@ -448,17 +461,17 @@ export function MaterialsWastagePage() {
                       )}
                     </td>
                     <td
-                      className={`py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap ${getCellKindStyle(
+                      className={`py-3 px-1.5 text-right font-mono tabular-nums whitespace-nowrap ${getCellKindStyle(
                         'formula'
                       )}`}
                     >
                       {formatQty(row.totalTrackedQty, row.item.uom)} {row.item.uom}
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                    <td className="py-3 px-1.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
-                        <input
+                        {mayStock && <input
                           type="number"
-                          min={step}
+                          min={0}
                           step={step}
                           aria-label={`Add stock qty for ${row.item.code}`}
                           value={addVal}
@@ -468,19 +481,19 @@ export function MaterialsWastagePage() {
                               [row.item.code]: Number(e.target.value),
                             }))
                           }
-                          className={`w-20 rounded border px-2 py-1 text-right font-mono ${getCellKindStyle(
+                          className={`w-16 rounded border px-1.5 py-1 text-right font-mono ${getCellKindStyle(
                             'user'
                           )}`}
-                        />
-                        <button
+                        />}
+                        {mayStock && <button
                           type="button"
                           onClick={() => restockItem(row.item.code, addVal)}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
                           <span>Add</span>
-                        </button>
-                        {(() => {
+                        </button>}
+                        {mayDelete && (() => {
                           const guard = canDeleteInventoryItem(row.item.code, state);
                           return (
                             <button
@@ -517,6 +530,7 @@ export function MaterialsWastagePage() {
             </p>
           </div>
 
+          <Allowed when={mayStock || can('manage_production')}>
           <form onSubmit={handleIssueSubmit} className="space-y-3">
             <div>
               <label htmlFor="mat-wo-select" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -683,6 +697,7 @@ export function MaterialsWastagePage() {
               Post Material Issue to {targetWo?.woNumber}
             </button>
           </form>
+          </Allowed>
         </section>
 
         {/* UOM-Safe Wastage & Material Issue Ledger */}
@@ -748,7 +763,7 @@ export function MaterialsWastagePage() {
                           {formatQty(w.wastageQty, w.uom)} {w.uom}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          {formatINR(w.ratePerUnit)}/{w.uom}
+                          {formatRate(w.ratePerUnit)}/{w.uom}
                         </td>
                         <td
                           className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${getCellKindStyle(
@@ -831,6 +846,7 @@ export function MaterialsWastagePage() {
               </p>
             </div>
 
+            <Allowed when={mayStock}>
             <form onSubmit={handleInventoryOpSubmit} className="space-y-3">
               <div>
                 <label htmlFor="inv-op-type" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -871,12 +887,12 @@ export function MaterialsWastagePage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="inv-op-qty" className="block text-xs font-semibold text-slate-700 mb-1">
-                    Quantity {opType === 'Reconciliation' ? '(Target Free)' : ''}
+                    Quantity {opType === 'Reconciliation' ? '(counted stock)' : opType === 'Stock Adjustment' ? '(+ or -)' : ''}
                   </label>
                   <input
                     id="inv-op-qty"
                     type="number"
-                    step="0.01"
+                    step="any"
                     min={opType === 'Stock Adjustment' ? -999999 : 0}
                     required
                     value={opQty}
@@ -891,7 +907,7 @@ export function MaterialsWastagePage() {
                   <input
                     id="inv-op-cost"
                     type="number"
-                    step="0.01"
+                    step="any"
                     min={0}
                     value={opUnitCost}
                     onChange={(e) => setOpUnitCost(e.target.value)}
@@ -955,6 +971,7 @@ export function MaterialsWastagePage() {
                 Post {opType}
               </button>
             </form>
+            </Allowed>
           </section>
 
           {/* Immutable Inventory Transaction Ledger */}
@@ -985,13 +1002,13 @@ export function MaterialsWastagePage() {
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
-                    <th className="py-2.5 px-3">Txn & Date</th>
-                    <th className="py-2.5 px-3">Type</th>
-                    <th className="py-2.5 px-3">Item</th>
-                    <th className="py-2.5 px-3 text-right">Change</th>
-                    <th className="py-2.5 px-3 text-right">Before → After</th>
-                    <th className="py-2.5 px-3 text-right">Total Value</th>
-                    <th className="py-2.5 px-3">Order / By</th>
+                    <th className="py-2.5 px-1.5">Txn & Date</th>
+                    <th className="py-2.5 px-1.5">Type</th>
+                    <th className="py-2.5 px-1.5">Item</th>
+                    <th className="py-2.5 px-1.5 text-right">Change</th>
+                    <th className="py-2.5 px-1.5 text-right">Before → After</th>
+                    <th className="py-2.5 px-1.5 text-right">Total Value</th>
+                    <th className="py-2.5 px-1.5">Order / By</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1006,32 +1023,42 @@ export function MaterialsWastagePage() {
                       const itemName = state.items.find((i) => i.code === t.itemCode)?.name || t.itemCode;
                       return (
                       <tr key={t.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                        <td className="py-2.5 px-1.5 font-mono whitespace-nowrap">
                           <p className="font-bold text-slate-900">{t.id}</p>
-                          <p className="text-[11px] text-slate-500">{t.timestamp}</p>
+                          <p className="text-[11px] text-slate-500 whitespace-normal">{t.timestamp}</p>
                         </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap font-semibold text-slate-800">
+                        <td className="py-2.5 px-1.5 max-w-[95px] font-semibold text-slate-800">
                           {t.type}
                         </td>
-                        <td className="py-2.5 px-3 min-w-[160px]">
+                        <td className="py-2.5 px-1.5 min-w-[105px]">
                           <p className="font-mono font-semibold text-slate-900">{t.itemCode}</p>
-                          <p className="text-[11px] text-slate-500 truncate max-w-[180px]">{itemName}</p>
+                          <p className="text-[11px] text-slate-500 truncate max-w-[105px]" title={itemName}>{itemName}</p>
                         </td>
                         <td
-                          className={`py-2.5 px-3 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
-                            t.qtyChange >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                          className={`py-2.5 px-1.5 text-right font-mono font-bold tabular-nums whitespace-nowrap ${
+                            t.qtyChange > 0 ? 'text-emerald-700' : t.qtyChange < 0 ? 'text-rose-700' : 'text-slate-700'
                           }`}
                         >
-                          {t.qtyChange >= 0 ? '+' : ''}
-                          {formatQty(t.qtyChange, t.uom)} {t.uom}
+                          {t.qtyChange === 0 && t.reserveChange ? (
+                            <>
+                              {t.reserveChange > 0 ? '+' : ''}
+                              {formatQty(t.reserveChange, t.uom)} {t.uom}
+                              <span className="block font-sans font-normal text-[11px] text-slate-500">reserved</span>
+                            </>
+                          ) : (
+                            <>
+                              {t.qtyChange > 0 ? '+' : ''}
+                              {formatQty(t.qtyChange, t.uom)} {t.uom}
+                            </>
+                          )}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap text-slate-700">
+                        <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-700">
                           {formatQty(t.beforeQty, t.uom)} → {formatQty(t.afterQty, t.uom)}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        <td className="py-2.5 px-1.5 text-right font-mono tabular-nums whitespace-nowrap">
                           {formatINR(t.totalValue)}
                         </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
+                        <td className="py-2.5 px-1.5 whitespace-nowrap">
                           {t.orderId ? (
                             <button
                               type="button"
@@ -1131,7 +1158,7 @@ export function MaterialsWastagePage() {
                         {formatINR(row.estCost)}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {row.shortageQty > 0 && (
+                        {row.shortageQty > 0 && mayRequest && (
                           <button
                             type="button"
                             onClick={() =>

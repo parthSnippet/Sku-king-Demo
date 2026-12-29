@@ -1,20 +1,31 @@
 import {
   CustomerOrder,
   ErpPersistentState,
-  ItemMaster,
+  LegacyOrderStatus,
   OrderStatus,
   Uom,
 } from '../types/erp';
+import { roundByUom } from './lotEngine';
+import {
+  getMaterialPositions,
+  getOrderProgress,
+  getOrderWorkOrders,
+  orderLines,
+  ProductProgress,
+  round2,
+  netOrderValue,
+} from './orderProgress';
 
-export function round2(val: number): number {
-  if (!Number.isFinite(val)) return 0;
-  return Math.round((val + Number.EPSILON) * 100) / 100;
-}
+export { round2 };
 
 export function roundByUomSafe(val: number, uom: Uom): number {
-  if (!Number.isFinite(val)) return 0;
-  return uom === 'pcs' ? Math.round(val) : Number(val.toFixed(3));
+  return roundByUom(val, uom);
 }
+
+/** Overtime is paid at this multiple of the normal hourly rate, in estimates and in actual entries. */
+export const OVERTIME_MULTIPLIER = 1.5;
+/** Default electricity tariff, in rupees per kWh. */
+export const DEFAULT_TARIFF_PER_KWH = 8.5;
 
 export interface MrpLineResult {
   childItemCode: string;
@@ -31,44 +42,21 @@ export interface MrpLineResult {
   supplier: string;
 }
 
-export function calculateOrderMrp(
-  order: CustomerOrder,
-  items: ItemMaster[],
-  allOrders: CustomerOrder[]
-): MrpLineResult[] {
-  const closedStatuses = new Set<OrderStatus>(['Delivered', 'Closed', 'Cancelled']);
-  const otherOpenOrders = allOrders.filter(
-    (o) => o.orderId !== order.orderId && !closedStatuses.has(o.status)
-  );
-
-  return order.bomSnapshot.map((line) => {
-    const item = items.find((i) => i.code === line.childItemCode);
-    const uom = item?.uom || line.uom;
-    const availableStock = item?.stockFree ?? 0;
-    const explicitReserved = item?.reservedStock ?? 0;
-
-    // Also include explicit BOM reservation estimate from other orders if not already reflected
-    const otherNeed = otherOpenOrders.reduce((sum, o) => {
-      const hit = o.bomSnapshot.find((b) => b.childItemCode === line.childItemCode);
-      return sum + (hit ? hit.totalRequiredQty : 0);
-    }, 0);
-
-    const reservedOtherOrders = explicitReserved > 0 ? explicitReserved : roundByUomSafe(Math.min(otherNeed, availableStock), uom);
-    const freeStock = roundByUomSafe(Math.max(0, availableStock - reservedOtherOrders), uom);
-    const shortageQty = roundByUomSafe(Math.max(0, line.totalRequiredQty - freeStock), uom);
-    const unitCost = item?.avgCost || item?.unitRate || line.unitCostSnapshot || 0;
-
+/** Material requirement of an order against stock. The order's own reservation counts as available to it. */
+export function calculateOrderMrp(order: CustomerOrder, state: ErpPersistentState): MrpLineResult[] {
+  return getMaterialPositions(state, order).map((m) => {
+    const item = state.items.find((i) => i.code === m.itemCode);
     return {
-      childItemCode: line.childItemCode,
-      itemName: item?.name || line.itemName,
-      uom,
-      requiredQty: line.totalRequiredQty,
-      availableStock,
-      reservedOtherOrders,
-      freeStock,
-      shortageQty,
-      unitCost,
-      expectedProcurementCost: round2(shortageQty * unitCost),
+      childItemCode: m.itemCode,
+      itemName: m.itemName,
+      uom: m.uom,
+      requiredQty: m.plannedIssueQty,
+      availableStock: m.physicalStock,
+      reservedOtherOrders: roundByUom(Math.max(0, (item?.reservedStock || 0) - m.reservedQty), m.uom),
+      freeStock: m.availableForOrder,
+      shortageQty: m.shortageQty,
+      unitCost: m.unitCost,
+      expectedProcurementCost: round2(m.shortageQty * m.unitCost),
       leadTimeDays: item?.leadTimeDays ?? 5,
       supplier: item?.supplier || '—',
     };
@@ -120,6 +108,20 @@ export interface OrderCostBreakdown {
   orderContribution: number; // Net Revenue - Direct Order Cost
   netProfit: number; // Net Revenue - Total Actual Order Cost
   profitMarginPct: number;
+  /** Realised once goods are dispatched; before that, profit is a projection. */
+  isRealised: boolean;
+  /** Share of the order cost that belongs to the units already dispatched. */
+  costOfDispatched: number;
+  /** Net profit is always profitRevenue - profitCost: dispatched goods, or the whole order while nothing is dispatched. */
+  profitRevenue: number;
+  profitCost: number;
+  electricityCost: number;
+  otherOverheadCost: number;
+  /** Part of the material cost that is issued but not yet used, wasted or returned. */
+  materialOnFloorValue: number;
+  /** Material issued for units that are not made yet. It is left out of the cost of the finished units. */
+  unusedMaterialCost: number;
+  rejectionLossValue: number;
   costVariance: number; // Actual - Estimated
   // Production/Material progress
   materialProgressPct: number;
@@ -132,26 +134,46 @@ export function calculateOrderCostBreakdown(
   order: CustomerOrder,
   state: ErpPersistentState
 ): OrderCostBreakdown {
-  const linkedWoSet = new Set(order.linkedWoNumbers);
+  const linkedWoSet = new Set(getOrderWorkOrders(state, order).map((w) => w.woNumber));
 
-  // A. Direct Material Cost (actual material issues consumed × unit cost)
+  // A. Material: everything issued and not returned belongs to the order. Wastage is a part of
+  // that value, so it is shown separately and never added a second time.
   const orderIssues = state.materialIssues.filter(
     (mi) => mi.orderId === order.orderId || linkedWoSet.has(mi.woNumber)
   );
-  const directMaterialCost = round2(
-    orderIssues.reduce((sum, mi) => sum + mi.consumedQty * mi.unitRate, 0)
-  );
+  const issuedValueByItem = new Map<string, number>();
+  for (const mi of orderIssues) {
+    issuedValueByItem.set(mi.itemCode, (issuedValueByItem.get(mi.itemCode) || 0) + mi.consumedQty * mi.unitRate);
+  }
+  const netIssuedValue = round2([...issuedValueByItem.values()].reduce((s, v) => s + v, 0));
 
-  // Wastage & Scrap recoveries
   const orderWastage = state.wastageLogs.filter(
     (w) => w.orderId === order.orderId || linkedWoSet.has(w.woNumber)
   );
-  const wastageCost = round2(
-    orderWastage.reduce((sum, w) => sum + w.wastageQty * w.ratePerUnit, 0)
-  );
+  const wasteByItem = new Map<string, number>();
+  let rejectionLossValue = 0;
+  for (const w of orderWastage) {
+    const value = w.wastageQty * w.ratePerUnit;
+    if (issuedValueByItem.has(w.itemCode)) wasteByItem.set(w.itemCode, (wasteByItem.get(w.itemCode) || 0) + value);
+    else rejectionLossValue += value; // rejected output: its material and labour are already counted
+  }
+  let wastageSum = 0;
+  for (const [code, value] of wasteByItem) {
+    wastageSum += Math.min(value, Math.max(0, issuedValueByItem.get(code) || 0));
+  }
+  const wastageCost = round2(wastageSum);
+  const directMaterialCost = round2(netIssuedValue - wastageCost);
   const scrapRecoveries = round2(
     orderWastage.reduce((sum, w) => sum + (w.scrapRecoveryValue || 0), 0)
   );
+  const usageLogs = (state.materialUsageLogs || []).filter(
+    (u) => u.orderId === order.orderId || linkedWoSet.has(u.woNumber)
+  );
+  const usedValue = usageLogs.reduce((s, u) => s + (u.usedQty + u.wastageQty) * u.unitRate, 0);
+  const legacyValue = orderIssues
+    .filter((mi) => mi.kind === undefined)
+    .reduce((s, mi) => s + mi.consumedQty * mi.unitRate, 0);
+  const materialOnFloorValue = round2(Math.max(0, netIssuedValue - usedValue - legacyValue));
 
   // B. Labour Cost from explicit LabourEntry records
   const orderLabour = state.labourEntries.filter(
@@ -176,13 +198,17 @@ export function calculateOrderCostBreakdown(
   const sumExp = (cats: string[]) =>
     round2(expenses.filter((e) => cats.includes(e.category)).reduce((s, e) => s + e.amount, 0));
 
-  const productionOverheads = sumExp([
+  const electricityCost = round2(
+    sumExp(['Electricity']) + orderMachineLogs.reduce((s, m) => s + (m.energyCost || 0), 0)
+  );
+  const otherOverheadCost = sumExp([
     'Production Overhead',
-    'Electricity',
     'Maintenance',
     'Outsourced Processing',
     'Tooling',
+    'Consumables',
   ]);
+  const productionOverheads = round2(electricityCost + otherOverheadCost);
 
   // Procurement freight / logistics linked to order POs + Logistics expenses
   const poLogistics = round2(
@@ -205,6 +231,7 @@ export function calculateOrderCostBreakdown(
 
   // G. Delivery Costs
   const orderDispatches = state.dispatchRecords.filter((d) => d.orderId === order.orderId);
+  const progress = getOrderProgress(state, order);
   const dispatchCosts = round2(
     orderDispatches.reduce((s, d) => s + d.shippingCost + d.deliveryExpense, 0)
   );
@@ -232,54 +259,96 @@ export function calculateOrderCostBreakdown(
   );
 
   // Quality & Output stats
-  const orderQc = state.qualityInspections.filter((q) => q.orderId === order.orderId);
-  const acceptedQty = orderQc.reduce((s, q) => s + q.acceptedQty, 0);
-  const rejectedQty = orderQc.reduce((s, q) => s + q.rejectedQty, 0);
-  const reworkQty = orderQc.reduce((s, q) => s + q.reworkQty, 0);
-  const totalInspected = acceptedQty + rejectedQty + reworkQty;
+  const { acceptedQty, rejectedQty, packedQty, dispatchedQty, deliveredQty } = progress;
+  const reworkQty = progress.reworkPendingQty;
+  const totalInspected = acceptedQty + rejectedQty;
   const yieldPct = totalInspected > 0 ? round2((acceptedQty / totalInspected) * 100) : 0;
 
-  const packedQty = orderPackaging.reduce((s, p) => s + p.packedQty, 0);
-  const dispatchedQty = orderDispatches.reduce((s, d) => s + d.quantity, 0);
-  const deliveredQty = orderDispatches.reduce((s, d) => s + d.deliveredQty, 0);
-
   // Revenue & Payments (strictly separated)
-  const netOrderRevenue = round2(
-    Math.max(0, order.orderValue - (order.discountAmount || 0) - (order.salesReturnAmount || 0))
-  );
-  const realizedRevenue = round2(
-    dispatchedQty > 0
-      ? Math.max(0, dispatchedQty * order.unitSellingPrice - (order.discountAmount || 0) - (order.salesReturnAmount || 0))
-      : 0
-  );
+  const netOrderRevenue = netOrderValue(order);
+  const isRealised = dispatchedQty > 0;
+  const fullyDispatched = progress.targetQty > 0 && dispatchedQty >= progress.targetQty;
+  const grossDispatched = orderLines(order).reduce((sum, l) => {
+    const p = progress.products.find((x) => x.productCode === l.productCode);
+    return sum + (p?.dispatchedQty || 0) * l.unitPrice;
+  }, 0);
+  const deductionShare = fullyDispatched
+    ? 1
+    : order.orderValue > 0
+    ? Math.min(1, grossDispatched / order.orderValue)
+    : 0;
+  const realizedRevenue = isRealised
+    ? round2(
+        Math.max(
+          0,
+          grossDispatched -
+            ((order.discountAmount || 0) + (order.salesReturnAmount || 0)) * deductionShare
+        )
+      )
+    : 0;
   const totalPaymentsReceived = round2(
     (order.payments || []).reduce((s, p) => s + (p.type === 'Refund' ? -p.amount : p.amount), 0)
   );
-  const balanceReceivable = round2(Math.max(0, netOrderRevenue - totalPaymentsReceived));
+  const balanceReceivable =
+    order.status === 'Cancelled' ? 0 : round2(Math.max(0, netOrderRevenue - totalPaymentsReceived));
 
-  // Profitability uses Net Revenue when delivered/dispatched or Order Value for active projected costing
-  const basisRevenue = dispatchedQty > 0 ? realizedRevenue : netOrderRevenue;
-  const grossProfit = round2(basisRevenue - manufacturingCost);
-  const orderContribution = round2(basisRevenue - directOrderCost);
-  const netProfit = round2(basisRevenue - totalActualOrderCost);
+  // Before dispatch, profit is projected on the full order at the higher of plan and actual cost.
+  // After dispatch, only the cost of the dispatched share is set against the dispatched revenue.
+  // A cancelled order earns nothing, and what was spent on it is a loss.
+  // Products are weighted by price, so that two products of one order do not carry the same cost per piece.
+  const lines = orderLines(order);
+  const valueOf = (qty: (p: ProductProgress) => number) =>
+    progress.products.reduce((s, p, i) => s + qty(p) * (lines[i].unitPrice || 1), 0);
+  const targetValue = valueOf((p) => p.targetQty);
+  const madeShare = targetValue > 0 ? valueOf((p) => Math.min(p.producedQty, p.targetQty)) / targetValue : 0;
+  const positions = getMaterialPositions(state, order);
+  const unusedMaterialCost =
+    fullyDispatched || madeShare >= 1
+      ? 0
+      : round2(
+          Math.min(
+            materialOnFloorValue,
+            positions.reduce(
+              (s, m) =>
+                s + Math.max(0, m.netIssuedQty - m.wastageQty - m.plannedNetQty * madeShare) * (m.avgIssueRate || m.unitCost),
+              0
+            )
+          )
+        );
+  // Finished units that may still be sold: accepted, or waiting for inspection, rework or release.
+  const goodUnits = (p: ProductProgress) => p.acceptedQty + p.awaitingQcQty + p.reworkPendingQty + p.onHoldQty;
+  const goodValue = valueOf(goodUnits);
+  const share =
+    !isRealised || fullyDispatched || goodValue <= 0 ? 1 : Math.min(1, valueOf((p) => p.dispatchedQty) / goodValue);
+  // Delivery is paid only for what has left; every other cost is shared with the units still here.
+  const dispatchedPart = (cost: number, delivery = 0) =>
+    isRealised ? (cost - unusedMaterialCost - delivery) * share + delivery : cost;
+  const costOfDispatched = isRealised ? round2(dispatchedPart(totalActualOrderCost, deliveryCost)) : 0;
+  const isCancelled = order.status === 'Cancelled';
+  const basisRevenue = isRealised ? realizedRevenue : isCancelled ? 0 : netOrderRevenue;
+  const projectedCost = isCancelled ? totalActualOrderCost : Math.max(estimatedTotalCost, totalActualOrderCost);
+  const grossProfit = round2(basisRevenue - dispatchedPart(manufacturingCost));
+  const orderContribution = round2(basisRevenue - dispatchedPart(directOrderCost, deliveryCost));
+  const basisCost = isRealised ? costOfDispatched : projectedCost;
+  const netProfit = round2(basisRevenue - basisCost);
   const profitMarginPct = basisRevenue > 0 ? round2((netProfit / basisRevenue) * 100) : 0;
 
   const costPerAcceptedUnit =
     acceptedQty > 0
-      ? round2(totalActualOrderCost / acceptedQty)
-      : order.orderQty > 0
-      ? round2(totalActualOrderCost / order.orderQty)
+      ? round2((totalActualOrderCost - unusedMaterialCost) / progress.products.reduce((s, p) => s + goodUnits(p), 0))
       : 0;
 
-  // Progress percentages
-  const totalBomRequired = order.bomSnapshot.reduce((s, b) => s + b.totalRequiredQty, 0);
-  const totalIssued = orderIssues.reduce((s, mi) => s + mi.consumedQty, 0);
-  const materialProgressPct =
-    totalBomRequired > 0 ? Math.min(100, Math.round((totalIssued / totalBomRequired) * 100)) : 0;
-  const productionProgressPct =
-    order.orderQty > 0 ? Math.min(100, Math.round((acceptedQty / order.orderQty) * 100)) : 0;
-  const deliveryProgressPct =
-    order.orderQty > 0 ? Math.min(100, Math.round((deliveredQty / order.orderQty) * 100)) : 0;
+  // Progress percentages, measured in quantity (or in value where units differ)
+  const plannedValue = positions.reduce((s, m) => s + m.plannedIssueQty * m.unitCost, 0);
+  const issuedValue = positions.reduce(
+    (s, m) => s + Math.min(m.plannedIssueQty, Math.max(0, m.netIssuedQty)) * m.unitCost,
+    0
+  );
+  const pctOf = (done: number, total: number) =>
+    total > 0 ? Math.max(0, Math.min(100, Math.floor((done / total) * 100 + 1e-6))) : 0;
+  const materialProgressPct = pctOf(issuedValue, plannedValue);
+  const productionProgressPct = pctOf(progress.producedQty, progress.targetQty);
+  const deliveryProgressPct = pctOf(deliveredQty, progress.targetQty);
 
   return {
     orderId: order.orderId,
@@ -321,6 +390,15 @@ export function calculateOrderCostBreakdown(
     orderContribution,
     netProfit,
     profitMarginPct,
+    isRealised,
+    costOfDispatched,
+    profitRevenue: basisRevenue,
+    profitCost: round2(basisCost),
+    electricityCost,
+    otherOverheadCost,
+    materialOnFloorValue,
+    unusedMaterialCost,
+    rejectionLossValue: round2(rejectionLossValue),
     costVariance: round2(totalActualOrderCost - estimatedTotalCost),
     materialProgressPct,
     productionProgressPct,
@@ -329,16 +407,17 @@ export function calculateOrderCostBreakdown(
   };
 }
 
-export function getOrderStatusStyle(status: OrderStatus): string {
-  const map: Record<OrderStatus, string> = {
-    Draft: 'bg-slate-100 text-slate-700 border-slate-200',
-    Confirmed: 'bg-sky-50 text-sky-800 border-sky-200',
-    Planning: 'bg-indigo-50 text-indigo-800 border-indigo-200',
-    'Material Procurement': 'bg-amber-50 text-amber-800 border-amber-200',
-    'Material Ready': 'bg-teal-50 text-teal-800 border-teal-200',
+export function getOrderStatusStyle(status: OrderStatus | LegacyOrderStatus): string {
+  const map: Partial<Record<OrderStatus | LegacyOrderStatus, string>> = {
+    'New Order': 'bg-sky-50 text-sky-800 border-sky-200',
+    'Under Estimation': 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    'Estimation Completed': 'bg-indigo-100 text-indigo-900 border-indigo-300',
+    'Awaiting Approval': 'bg-amber-50 text-amber-800 border-amber-200',
+    Approved: 'bg-teal-50 text-teal-800 border-teal-200',
+    Rejected: 'bg-rose-50 text-rose-800 border-rose-200',
+    'Production Scheduled': 'bg-sky-100 text-sky-900 border-sky-300',
     'Production In Progress': 'bg-blue-50 text-blue-800 border-blue-200',
     'Quality Inspection': 'bg-violet-50 text-violet-800 border-violet-200',
-    'Rework Required': 'bg-rose-50 text-rose-800 border-rose-200',
     'Production Completed': 'bg-emerald-50 text-emerald-800 border-emerald-200',
     Packaging: 'bg-cyan-50 text-cyan-800 border-cyan-200',
     'Ready for Dispatch': 'bg-lime-50 text-lime-800 border-lime-200',
@@ -349,6 +428,25 @@ export function getOrderStatusStyle(status: OrderStatus): string {
   };
   return map[status] || 'bg-slate-100 text-slate-700 border-slate-200';
 }
+
+export const ORDER_STATUSES: OrderStatus[] = [
+  'New Order',
+  'Under Estimation',
+  'Estimation Completed',
+  'Awaiting Approval',
+  'Approved',
+  'Rejected',
+  'Production Scheduled',
+  'Production In Progress',
+  'Production Completed',
+  'Quality Inspection',
+  'Packaging',
+  'Ready for Dispatch',
+  'Dispatched',
+  'Delivered',
+  'Closed',
+  'Cancelled',
+];
 
 export function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const escapeCell = (val: string | number) => {
@@ -363,7 +461,8 @@ export function downloadCsv(filename: string, headers: string[], rows: Array<Arr
     ...rows.map((r) => r.map(escapeCell).join(',')),
   ].join('\n');
 
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  // The leading mark lets Excel read ₹ and Indian-language names correctly.
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

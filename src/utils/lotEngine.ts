@@ -1,4 +1,4 @@
-import { TODAY_ISO } from '../data/initialErpData';
+import { TODAY_ISO } from './today';
 import {
   BomMaster,
   ItemMaster,
@@ -404,10 +404,10 @@ export function getWorkOrderClosureReadiness(
   });
 
   const shortParts = partChecks.filter((p) => p.shortQty > 0.001);
-  if (wo.status === 'Closed') {
+  if (!isOpenWorkOrder(wo)) {
     return {
       canClose: false,
-      reasonIfBlocked: 'Order is already closed.',
+      reasonIfBlocked: `Order is already ${wo.status.toLowerCase()}.`,
       partChecks,
       shortParts,
     };
@@ -431,6 +431,11 @@ export function getWorkOrderClosureReadiness(
   };
 }
 
+/** Work can still be recorded on it. */
+export function isOpenWorkOrder(wo: Pick<WorkOrder, 'status'>): boolean {
+  return wo.status !== 'Closed' && wo.status !== 'Cancelled';
+}
+
 export function computeThreeBucketStock(
   items: ItemMaster[],
   workOrders: WorkOrder[],
@@ -438,7 +443,7 @@ export function computeThreeBucketStock(
   operations: OperationDef[]
 ): ThreeBucketStockRow[] {
   const openWoSet = new Set(
-    workOrders.filter((w) => w.status !== 'Closed').map((w) => w.woNumber)
+    workOrders.filter(isOpenWorkOrder).map((w) => w.woNumber)
   );
   const woMap = new Map<string, WorkOrder>();
   for (const w of workOrders) woMap.set(w.woNumber, w);
@@ -485,16 +490,24 @@ export function computeThreeBucketStock(
   });
 }
 
+/** Approved BOMs that may be used on a date, newest first. */
+export function getBomsInForce(itemCode: string, boms: BomMaster[], asOfDate: string = TODAY_ISO): BomMaster[] {
+  return boms
+    .filter((b) => b.parentItemCode === itemCode && (b.status === undefined || b.status === 'Approved'))
+    .filter((b) => b.effectiveFrom <= asOfDate && (!b.effectiveTo || b.effectiveTo >= asOfDate))
+    .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
+}
+
+/** The approved BOM in force on a date. Draft and obsolete versions are never used for new orders. */
 export function getLatestBomForItem(
   itemCode: string,
   boms: BomMaster[],
   asOfDate: string = TODAY_ISO
 ): BomMaster | undefined {
-  const candidates = boms
-    .filter((b) => b.parentItemCode === itemCode && b.effectiveFrom <= asOfDate)
-    .sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom));
-  if (candidates.length > 0) return candidates[0];
-  return boms.find((b) => b.parentItemCode === itemCode);
+  const usable = boms.filter(
+    (b) => b.parentItemCode === itemCode && (b.status === undefined || b.status === 'Approved')
+  );
+  return getBomsInForce(itemCode, boms, asOfDate)[0] || usable[0];
 }
 
 export function isMaintenanceOverdue(nextMaintenanceIso: string, refDateIso: string = TODAY_ISO): boolean {

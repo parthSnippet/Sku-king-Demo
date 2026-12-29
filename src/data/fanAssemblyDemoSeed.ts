@@ -1,18 +1,4 @@
-import {
-  BomMaster,
-  Customer,
-  CustomerOrder,
-  EstimateAdditionalCostLine,
-  EstimateLabourLine,
-  EstimateMachineLine,
-  EstimateMaterialLine,
-  ItemMaster,
-  Machine,
-  OrderEstimate,
-  RoutingStep,
-} from '../types/erp';
-import { addWorkingDays, EMPTY_CHECKLIST } from '../utils/estimationEngine';
-import { round2 } from '../utils/costingEngine';
+import { BomMaster, Customer, ItemMaster, Machine, QcTemplate, RoutingStep } from '../types/erp';
 
 export const FAN_CUSTOMER: Customer = {
   id: 'CUST-004',
@@ -208,6 +194,55 @@ export const FAN_ITEMS: ItemMaster[] = [
   },
 ];
 
+/** Printed carton for one fan, used on the packaging screen. */
+export const FAN_PACK_ITEM: ItemMaster = {
+  code: 'FAN-PK-BOX',
+  name: 'Fan Carton with Thermocol Insert',
+  uom: 'pcs',
+  type: 'raw',
+  category: 'Packaging Materials',
+  makeOrBuy: 'buy',
+  unitRate: 48,
+  avgCost: 48,
+  sellingPrice: 0,
+  openingStock: 1200,
+  stockFree: 1200,
+  reservedStock: 0,
+  minStock: 300,
+  reorderLevel: 400,
+  warehouse: 'WH-FAN-PK',
+  storageLocation: 'Rack P-2',
+  supplier: 'In-house',
+  leadTimeDays: 2,
+  spec: '5-ply printed carton, thermocol insert, warranty card',
+  dataSource: 'seeded',
+};
+
+export const DEFAULT_QC_TEMPLATES: QcTemplate[] = [
+  {
+    id: 'QCT-001',
+    name: 'General Final Inspection',
+    productCode: '*',
+    params: [
+      { parameter: 'Visual finish', specification: 'No dents, scratches or rust' },
+      { parameter: 'Dimensions', specification: 'As per drawing' },
+      { parameter: 'Function check', specification: 'Works as specified' },
+    ],
+  },
+  {
+    id: 'QCT-002',
+    name: 'Electric Fan Final Test',
+    productCode: 'FAN-FG-001',
+    params: [
+      { parameter: 'Speed', specification: '1380 to 1420 RPM', min: 1380, max: 1420, unit: 'RPM' },
+      { parameter: 'Insulation resistance', specification: 'At least 5 megaohm', min: 5, unit: 'MOhm' },
+      { parameter: 'Input power', specification: 'Up to 75 W', max: 75, unit: 'W' },
+      { parameter: 'Noise level', specification: 'Up to 60 dB', max: 60, unit: 'dB' },
+      { parameter: 'Blade balance', specification: 'No visible wobble at full speed' },
+    ],
+  },
+];
+
 export const FAN_BOMS: BomMaster[] = [
   {
     bomCode: 'FAN-BOM-001-V1',
@@ -264,7 +299,7 @@ export const FAN_MACHINES: Machine[] = [
 export const FAN_ROUTINGS: Record<string, RoutingStep[]> = {
   'FAN-FG-001': [
     { seqNo: 10, opCode: 'OP-01', opName: 'Raw Material Preparation', workCentre: 'WH-FAN-RM', cycleTimePerPcSec: 8, setupTimeMin: 30, manpowerCount: 2, manpowerRole: 'Store Handler', labourRatePerHr: 120, isOutsourced: false },
-    { seqNo: 20, opCode: 'OP-02', opName: 'Cutting', workCentre: 'SKP-MJ-2026-01', cycleTimePerPcSec: 18, setupTimeMin: 30, manpowerCount: 2, manpowerRole: 'Machine Operator', labourRatePerHr: 145, isOutsourced: false },
+    { seqNo: 20, opCode: 'OP-02', opName: 'Cutting', workCentre: 'MTR-CNC-01', cycleTimePerPcSec: 18, setupTimeMin: 30, manpowerCount: 2, manpowerRole: 'Machine Operator', labourRatePerHr: 145, isOutsourced: false },
     { seqNo: 30, opCode: 'OP-03', opName: 'CNC Machining', workCentre: 'MTR-CNC-01', cycleTimePerPcSec: 36, setupTimeMin: 45, manpowerCount: 2, manpowerRole: 'CNC Machinist', labourRatePerHr: 220, isOutsourced: false },
     { seqNo: 40, opCode: 'OP-04', opName: 'Drilling', workCentre: 'MTR-GRD-02', cycleTimePerPcSec: 20, setupTimeMin: 25, manpowerCount: 2, manpowerRole: 'Drill Operator', labourRatePerHr: 160, isOutsourced: false },
     { seqNo: 50, opCode: 'OP-05', opName: 'Surface Finishing', workCentre: 'MTR-GRD-02', cycleTimePerPcSec: 16, setupTimeMin: 20, manpowerCount: 2, manpowerRole: 'Finishing Tech', labourRatePerHr: 150, isOutsourced: false },
@@ -275,163 +310,3 @@ export const FAN_ROUTINGS: Record<string, RoutingStep[]> = {
     { seqNo: 100, opCode: 'OP-10', opName: 'Packaging', workCentre: 'FG-BAY-FAN', cycleTimePerPcSec: 16, setupTimeMin: 15, manpowerCount: 3, manpowerRole: 'Packing Associate', labourRatePerHr: 130, isOutsourced: false },
   ],
 };
-
-export function createFanDemoOrderAndEstimate(): {
-  customerOrder: CustomerOrder;
-  orderEstimate: OrderEstimate;
-} {
-  const orderQty = 1000;
-  const startDate = '2026-12-18';
-  const materials: EstimateMaterialLine[] = [
-    { childItemCode: 'FAN-RM-HSG', itemName: 'Motor Housing (Fan Grade)', uom: 'pcs', qtyPer: 1, netRequiredQty: 1000, plannedWastagePct: 1, plannedWastageQty: 10, plannedIssueQty: 1010, unitCost: 310, estimatedMaterialCost: 310000, estimatedWastageCost: 3100 },
-    { childItemCode: 'FAN-RM-COP', itemName: 'Copper Wire (Enamelled Winding)', uom: 'kg', qtyPer: 0.35, netRequiredQty: 350, plannedWastagePct: 3, plannedWastageQty: 10.5, plannedIssueQty: 360.5, unitCost: 740, estimatedMaterialCost: 259000, estimatedWastageCost: 7770 },
-    { childItemCode: 'FAN-RM-SHF', itemName: 'Steel Shaft (Precision Turned)', uom: 'pcs', qtyPer: 1, netRequiredQty: 1000, plannedWastagePct: 1, plannedWastageQty: 10, plannedIssueQty: 1010, unitCost: 125, estimatedMaterialCost: 125000, estimatedWastageCost: 1250 },
-    { childItemCode: 'FAN-RM-BRG', itemName: 'Bearings (Fan Duty 6202-ZZ)', uom: 'pcs', qtyPer: 2, netRequiredQty: 2000, plannedWastagePct: 0.5, plannedWastageQty: 10, plannedIssueQty: 2010, unitCost: 55, estimatedMaterialCost: 110000, estimatedWastageCost: 550 },
-    { childItemCode: 'FAN-RM-BLD', itemName: 'Fan Blade (Aerodynamic Al)', uom: 'pcs', qtyPer: 3, netRequiredQty: 3000, plannedWastagePct: 1, plannedWastageQty: 30, plannedIssueQty: 3030, unitCost: 48, estimatedMaterialCost: 144000, estimatedWastageCost: 1440 },
-    { childItemCode: 'FAN-RM-SCR', itemName: 'Screws & Fastener Kit', uom: 'pcs', qtyPer: 6, netRequiredQty: 6000, plannedWastagePct: 1, plannedWastageQty: 60, plannedIssueQty: 6060, unitCost: 2, estimatedMaterialCost: 12000, estimatedWastageCost: 120 },
-    { childItemCode: 'FAN-RM-INS', itemName: 'Insulation Material (Slot Paper & Varnish)', uom: 'kg', qtyPer: 0.1, netRequiredQty: 100, plannedWastagePct: 2, plannedWastageQty: 2, plannedIssueQty: 102, unitCost: 190, estimatedMaterialCost: 19000, estimatedWastageCost: 380 },
-  ];
-
-  const labour: EstimateLabourLine[] = [
-    { opSeq: 10, opCode: 'OP-01', opName: 'Raw Material Preparation', employees: 2, estimatedHours: 3, overtimeHours: 0, hourlyRate: 120, shift: 'Shift A (8h)', plannedCost: 720 },
-    { opSeq: 20, opCode: 'OP-02', opName: 'Cutting', employees: 2, estimatedHours: 5, overtimeHours: 0, hourlyRate: 145, shift: 'Shift A (8h)', plannedCost: 1450 },
-    { opSeq: 30, opCode: 'OP-03', opName: 'CNC Machining', employees: 2, estimatedHours: 10, overtimeHours: 1, hourlyRate: 220, shift: 'Shift A (8h)', plannedCost: 5060 },
-    { opSeq: 40, opCode: 'OP-04', opName: 'Drilling', employees: 2, estimatedHours: 6, overtimeHours: 0, hourlyRate: 160, shift: 'Shift A (8h)', plannedCost: 1920 },
-    { opSeq: 50, opCode: 'OP-05', opName: 'Surface Finishing', employees: 2, estimatedHours: 5, overtimeHours: 0, hourlyRate: 150, shift: 'Shift A (8h)', plannedCost: 1500 },
-    { opSeq: 60, opCode: 'OP-06', opName: 'Motor Assembly', employees: 4, estimatedHours: 12, overtimeHours: 1, hourlyRate: 185, shift: 'Shift A (8h)', plannedCost: 9990 },
-    { opSeq: 70, opCode: 'OP-07', opName: 'Fan Blade Assembly', employees: 3, estimatedHours: 7, overtimeHours: 0, hourlyRate: 140, shift: 'Shift B (8h)', plannedCost: 2940 },
-    { opSeq: 80, opCode: 'OP-08', opName: 'Electrical Testing', employees: 2, estimatedHours: 6, overtimeHours: 0, hourlyRate: 200, shift: 'Shift B (8h)', plannedCost: 2400 },
-    { opSeq: 90, opCode: 'OP-09', opName: 'Quality Inspection', employees: 2, estimatedHours: 5, overtimeHours: 0, hourlyRate: 210, shift: 'Shift B (8h)', plannedCost: 2100 },
-    { opSeq: 100, opCode: 'OP-10', opName: 'Packaging', employees: 3, estimatedHours: 5, overtimeHours: 0, hourlyRate: 130, shift: 'Shift B (8h)', plannedCost: 1950 },
-  ];
-
-  const machines: EstimateMachineLine[] = [
-    { opSeq: 10, opCode: 'OP-01', opName: 'Raw Material Preparation', machineId: 'SKP-MJ-2026-01', machineName: '5-Ply Automatic Corrugation & Sizing Line #1', plannedHours: 2.2, setupMinutes: 30, downtimeHours: 0.3, hourlyCost: 300, energyKwh: 20, parallelWithPrev: false, plannedCost: 900 },
-    { opSeq: 20, opCode: 'OP-02', opName: 'Cutting', machineId: 'SKP-MJ-2026-01', machineName: '5-Ply Automatic Corrugation & Sizing Line #1', plannedHours: 5, setupMinutes: 30, downtimeHours: 0.5, hourlyCost: 420, energyKwh: 45, parallelWithPrev: false, plannedCost: 2520 },
-    { opSeq: 30, opCode: 'OP-03', opName: 'CNC Machining', machineId: 'MTR-CNC-01', machineName: 'CNC Vertical Machining Center VMC-850', plannedHours: 10, setupMinutes: 45, downtimeHours: 0.5, hourlyCost: 650, energyKwh: 198, parallelWithPrev: false, plannedCost: 7312.5 },
-    { opSeq: 40, opCode: 'OP-04', opName: 'Drilling', machineId: 'MTR-GRD-02', machineName: 'Precision Cylindrical Grinder CG-300', plannedHours: 5.5, setupMinutes: 25, downtimeHours: 0.3, hourlyCost: 480, energyKwh: 68, parallelWithPrev: false, plannedCost: 2984 },
-    { opSeq: 50, opCode: 'OP-05', opName: 'Surface Finishing', machineId: 'MTR-GRD-02', machineName: 'Precision Cylindrical Grinder CG-300', plannedHours: 4.5, setupMinutes: 20, downtimeHours: 0.2, hourlyCost: 420, energyKwh: 52, parallelWithPrev: true, plannedCost: 2114 },
-    { opSeq: 60, opCode: 'OP-06', opName: 'Motor Assembly', machineId: 'FAN-ASM-01', machineName: 'Semi-Auto Fan Assembly & Winding Line #1', plannedHours: 11.5, setupMinutes: 30, downtimeHours: 0.5, hourlyCost: 420, energyKwh: 150, parallelWithPrev: false, plannedCost: 5250 },
-    { opSeq: 70, opCode: 'OP-07', opName: 'Fan Blade Assembly', machineId: 'FAN-ASM-01', machineName: 'Semi-Auto Fan Assembly & Winding Line #1', plannedHours: 6.5, setupMinutes: 20, downtimeHours: 0.3, hourlyCost: 350, energyKwh: 75, parallelWithPrev: true, plannedCost: 2496.67 },
-    { opSeq: 80, opCode: 'OP-08', opName: 'Electrical Testing', machineId: 'FAN-TST-01', machineName: 'Automated Electrical & RPM Test Rig', plannedHours: 5, setupMinutes: 15, downtimeHours: 0.2, hourlyCost: 260, energyKwh: 32, parallelWithPrev: false, plannedCost: 1417 },
-    { opSeq: 90, opCode: 'OP-09', opName: 'Quality Inspection', machineId: 'FAN-TST-01', machineName: 'Automated Electrical & RPM Test Rig', plannedHours: 4, setupMinutes: 15, downtimeHours: 0.2, hourlyCost: 220, energyKwh: 18, parallelWithPrev: false, plannedCost: 979 },
-    { opSeq: 100, opCode: 'OP-10', opName: 'Packaging', machineId: 'SKP-MJ-2026-04', machineName: 'Automatic Folder Gluer & Stitcher #4', plannedHours: 4.5, setupMinutes: 15, downtimeHours: 0.2, hourlyCost: 280, energyKwh: 22, parallelWithPrev: false, plannedCost: 1386 },
-  ];
-
-  const additionalCosts: EstimateAdditionalCostLine[] = [
-    { id: 'AC-FAN-ELEC', category: 'Electricity', label: 'Power Allocation (Machining, Winding & Testing)', isDirect: false, allocationMethod: 'Per Machine Hour', rate: 110, totalCost: 0 },
-    { id: 'AC-FAN-OVH', category: 'Factory Overhead', label: 'Supervision, Depreciation & Utilities', isDirect: false, allocationMethod: '% of Material Cost', rate: 4.5, totalCost: 0 },
-    { id: 'AC-FAN-TOOL', category: 'Tooling', label: 'Carbide Inserts, Varnish Brushes & Consumables', isDirect: true, allocationMethod: 'Per Batch', rate: 6500, totalCost: 0 },
-    { id: 'AC-FAN-PKG', category: 'Packaging', label: 'Corrugated Fan Box, Thermocol & Warranty Card', isDirect: true, allocationMethod: 'Per Unit', rate: 55, totalCost: 0 },
-    { id: 'AC-FAN-TRN', category: 'Transportation', label: 'Truckload Dispatch to Changodar Hub', isDirect: true, allocationMethod: 'Fixed per Order', rate: 18500, totalCost: 0 },
-  ];
-
-  const totalMatNet = materials.reduce((s, m) => s + m.estimatedMaterialCost, 0);
-  const totalMatWaste = materials.reduce((s, m) => s + m.estimatedWastageCost, 0);
-  const totalLab = round2(labour.reduce((s, l) => s + l.plannedCost, 0));
-  const totalMach = round2(machines.reduce((s, m) => s + m.plannedCost, 0));
-  const estOverhead = round2(6500 + 55000 + 18500 + totalMatNet * 0.045 + 7500);
-
-  const customerOrder: CustomerOrder = {
-    orderId: 'ORD-2026-0003',
-    fy: 'FY 2026-27',
-    customerId: FAN_CUSTOMER.id,
-    customerName: FAN_CUSTOMER.name,
-    customerContact: `${FAN_CUSTOMER.contactPerson} · ${FAN_CUSTOMER.phone}`,
-    customerAddress: FAN_CUSTOMER.shippingAddress || FAN_CUSTOMER.address,
-    orderDate: '2026-12-17',
-    expectedDeliveryDate: '2026-12-30',
-    productCode: 'FAN-FG-001',
-    productName: 'Electric Fan Assembly',
-    productSpec: '48-inch Electric Fan · Copper Wound · 3-Blade Balanced (1,000-Unit OEM Batch)',
-    uom: 'pcs',
-    orderQty,
-    unitSellingPrice: 1500,
-    lineItems: [
-      {
-        productCode: 'FAN-FG-001',
-        productName: 'Electric Fan Assembly',
-        uom: 'pcs',
-        qty: 1000,
-        unitPrice: 1500,
-        spec: '48-inch Industrial/Domestic · Copper Wound',
-      },
-    ],
-    discountAmount: 0,
-    salesReturnAmount: 0,
-    orderValue: 1500000,
-    advancePayment: 300000,
-    paymentTerms: 'Net 30',
-    priority: 'High (Urgent)',
-    specialInstructions: 'Review Copper Wire 60.5 kg purchase shortage before releasing PO. Deliver in two palletized lots to Changodar Hub.',
-    status: 'Awaiting Approval',
-    bomVersionSnapshot: 'FAN-BOM-001-V1 (V1.0)',
-    bomSnapshot: materials.map((m) => ({
-      childItemCode: m.childItemCode,
-      itemName: m.itemName,
-      uom: m.uom,
-      qtyPer: m.qtyPer,
-      scrapPct: m.plannedWastagePct,
-      totalRequiredQty: m.plannedIssueQty,
-      unitCostSnapshot: m.unitCost,
-    })),
-    routingSnapshot: FAN_ROUTINGS['FAN-FG-001'].map((s) => ({ ...s })),
-    estimatedMaterialCost: round2(totalMatNet + totalMatWaste),
-    estimatedLabourCost: totalLab,
-    estimatedMachineCost: totalMach,
-    estimatedOverheadCost: estOverhead,
-    linkedWoNumbers: [],
-    statusHistory: [
-      { id: 'SH-FAN-1', status: 'New Order', changedBy: 'Parth Javiya', timestamp: '2026-12-17 09:00', remarks: 'Received OEM order for 1,000 Electric Fan Assemblies from XYZ Electricals Pvt. Ltd.' },
-      { id: 'SH-FAN-2', status: 'Under Estimation', changedBy: 'Parth Javiya', timestamp: '2026-12-17 11:30', remarks: 'Generated 7-line BOM, 10-step routing, labour, machine & overhead cost sheet.' },
-      { id: 'SH-FAN-3', status: 'Awaiting Approval', changedBy: 'Parth Javiya', timestamp: '2026-12-17 16:00', remarks: 'Pre-production estimate ready for management review. Copper Wire shortage: 60.5 kg.' },
-    ],
-    payments: [
-      { id: 'PAY-FAN-1', date: '2026-12-17', amount: 300000, method: 'NEFT', reference: 'UTR-XYZE-7741', type: 'Advance' },
-    ],
-    documents: [
-      { id: 'DOC-FAN-1', name: 'XYZE_PO_2026_1000_Fans.pdf', category: 'Customer PO', uploadedBy: 'Parth Javiya', uploadedAt: '2026-12-17', notes: 'OEM Purchase Order for 1,000 Electric Fan Assemblies' },
-    ],
-    createdBy: 'Parth Javiya',
-    createdAt: '2026-12-17',
-  };
-
-  const orderEstimate: OrderEstimate = {
-    orderId: 'ORD-2026-0003',
-    version: 1,
-    status: 'Awaiting Approval',
-    startDate,
-    completionDate: addWorkingDays(startDate, 8),
-    workingDays: 8,
-    hoursPerShift: 8,
-    shiftsPerDay: 1,
-    materials,
-    labour,
-    machines,
-    additionalCosts,
-    checklist: {
-      ...EMPTY_CHECKLIST,
-      orderConfirmed: true,
-      bomVerified: true,
-      materialsCalculated: true,
-      availabilityChecked: true,
-      wastageApproved: true,
-    },
-    reservationsApplied: false,
-    revisions: [
-      {
-        revNo: 1,
-        timestamp: '2026-12-17 16:00',
-        updatedBy: 'Parth Javiya',
-        reason: 'Initial pre-production estimate submitted for approval (60.4 kg copper shortage flagged)',
-        prevTotalCost: 0,
-        newTotalCost: round2(totalMatNet + totalMatWaste + totalLab + totalMach + estOverhead),
-        prevExpectedProfit: 0,
-        newExpectedProfit: round2(1500000 - (totalMatNet + totalMatWaste + totalLab + totalMach + estOverhead)),
-      },
-    ],
-    updatedAt: '2026-12-17',
-  };
-
-  return { customerOrder, orderEstimate };
-}

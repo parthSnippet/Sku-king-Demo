@@ -8,9 +8,12 @@ import {
   History,
   Layers,
   Lock,
+  Play,
   ShieldAlert,
   Table2,
 } from 'lucide-react';
+import { ConsumptionPanel, ExecutionSummary, MaterialActions, OperationsPanel } from '../components/ProductionPanels';
+import { Btn } from '../components/ui';
 import { CellColorKey } from '../components/CellColorKey';
 import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
@@ -25,10 +28,12 @@ import {
   getCellKindStyle,
   getWorkOrderClosureReadiness,
   getWorkOrderCompletionStats,
+  isOpenWorkOrder,
   LotTreeNode,
 } from '../utils/lotEngine';
+import { hasPermission } from '../utils/permissions';
 
-type WoViewSection = 'matrix' | 'tree' | 'closure-logs';
+type WoViewSection = 'execution' | 'matrix' | 'tree' | 'closure-logs';
 
 function LotTreeRow({
   node,
@@ -133,16 +138,19 @@ export function MesPipelinePage() {
     openMoveModal,
     closeWorkOrder,
     reconciliationAudit,
+    openOrderDetails,
+    canOpen,
   } = useErp();
 
-  const [section, setSection] = useState<WoViewSection>('matrix');
+  const [section, setSection] = useState<WoViewSection>('execution');
   const [showAllFyOrders, setShowAllFyOrders] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [closureError, setClosureError] = useState<string | null>(null);
   const [approverName, setApproverName] = useState(user?.displayName || 'Parth Javiya');
 
   const role = user?.role || 'Operator';
-  const canManage = role === 'Admin' || role === 'Supervisor';
+  const canManage = hasPermission(role, 'manage_production');
+  const canRecord = hasPermission(role, 'record_production');
 
   const selectableWorkOrders = useMemo(() => {
     if (showAllFyOrders) return state.workOrders;
@@ -162,6 +170,8 @@ export function MesPipelinePage() {
     () => (wo ? getWorkOrderCompletionStats(wo, state.jobLots, state.items) : null),
     [wo, state.jobLots, state.items]
   );
+
+  const order = state.customerOrders.find((o) => o.orderId === wo?.orderId);
 
   const matrixRows = useMemo(
     () => (wo ? buildWorkOrderWipMatrix(wo, state.jobLots, state.items) : []),
@@ -227,7 +237,7 @@ export function MesPipelinePage() {
           </p>
         </div>
 
-        {canManage && (
+        {canManage && canOpen('products') && (
           <button
             type="button"
             onClick={() => setActiveTab('products')}
@@ -282,7 +292,8 @@ export function MesPipelinePage() {
             >
               {wo.status}
             </span>
-            {wo.status !== 'Closed' && (
+            {order && <Btn onClick={() => openOrderDetails(order.orderId, 'schedule')}>{order.orderId}</Btn>}
+            {canRecord && isOpenWorkOrder(wo) && (
               <button
                 type="button"
                 onClick={() => openMoveModal(wo.woNumber)}
@@ -360,7 +371,17 @@ export function MesPipelinePage() {
 
       {/* Clean 3-Button View Switcher (Eliminates Vertical Overload) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg max-w-full overflow-x-auto">
+          <button
+            type="button"
+            onClick={() => setSection('execution')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              section === 'execution' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Play className="w-4 h-4" />
+            <span>1. Production</span>
+          </button>
           <button
             type="button"
             onClick={() => setSection('matrix')}
@@ -371,7 +392,7 @@ export function MesPipelinePage() {
             }`}
           >
             <Table2 className="w-4 h-4" />
-            <span>1. WIP Matrix</span>
+            <span>2. WIP Matrix</span>
           </button>
           <button
             type="button"
@@ -383,7 +404,7 @@ export function MesPipelinePage() {
             }`}
           >
             <GitBranch className="w-4 h-4" />
-            <span>2. Lot Tree ({lotTrees.length})</span>
+            <span>3. Lot Tree ({lotTrees.length})</span>
           </button>
           <button
             type="button"
@@ -395,14 +416,31 @@ export function MesPipelinePage() {
             }`}
           >
             <History className="w-4 h-4" />
-            <span>3. Close Order & Logs ({woTransactions.length})</span>
+            <span>4. Close Order & Logs ({woTransactions.length})</span>
           </button>
         </div>
 
         <CellColorKey compact />
       </div>
 
-      {/* SECTION 1 (DEFAULT): WORK ORDER WIP MATRIX */}
+      {section === 'execution' && (
+        <div className="space-y-5">
+          {order && (
+            <div className="space-y-2">
+              <p className="text-xs text-slate-600">
+                Totals and material below cover the whole order <strong className="font-mono">{order.orderId}</strong>. The operations are of this work order.
+              </p>
+              <ExecutionSummary order={order} />
+            </div>
+          )}
+          <OperationsPanel key={wo.woNumber} wo={wo} />
+          {order && <ConsumptionPanel order={order} />}
+          {order && !['Closed', 'Cancelled'].includes(wo.status) && <MaterialActions key={`m-${wo.woNumber}`} order={order} wo={wo} />}
+          {!order && <p className="text-xs text-slate-600">This work order has no customer order. Post its material on the Inventory screen.</p>}
+        </div>
+      )}
+
+      {/* WORK ORDER WIP MATRIX */}
       {section === 'matrix' && (
         <section className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -537,7 +575,7 @@ export function MesPipelinePage() {
                   key={rootNode.lot.lotId}
                   node={rootNode}
                   depth={0}
-                  canMove={wo.status !== 'Closed'}
+                  canMove={canRecord && isOpenWorkOrder(wo)}
                   onMoveLot={(lotId) => openMoveModal(wo.woNumber, lotId)}
                   expandedIds={expandedIds}
                   toggleExpand={toggleExpand}
@@ -603,7 +641,11 @@ export function MesPipelinePage() {
                 ))}
               </div>
 
-              {wo.status === 'Closed' ? (
+              {wo.status === 'Cancelled' ? (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+                  Cancelled with its customer order. Nothing more can be recorded.
+                </div>
+              ) : wo.status === 'Closed' ? (
                 <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
                   Closed on <strong>{formatDateDDMMMYYYY(wo.closedAt)}</strong> · Approved by{' '}
                   <strong>{wo.approvedBy || wo.supervisor}</strong>

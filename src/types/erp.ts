@@ -25,6 +25,7 @@ export interface AuthUser {
 export type ErpTab =
   | 'dashboard'
   | 'orders'
+  | 'estimation'
   | 'mes'
   | 'products'
   | 'materials'
@@ -75,6 +76,9 @@ export interface ItemMaster {
   supplier: string;
   leadTimeDays?: number;
   spec: string;
+  description?: string;
+  imageUrl?: string; // small data URL
+  status?: 'Active' | 'Inactive'; // missing = Active
   dataSource: 'seeded' | 'user';
 }
 
@@ -99,6 +103,8 @@ export interface RoutingStep {
   manpowerRole?: string;
   labourRatePerHr?: number;
   isOutsourced: boolean;
+  parallelWithPrev?: boolean; // planned to run together with the previous step instead of after it
+  productCode?: string; // set on order snapshots that hold more than one product
 }
 
 export interface BomLine {
@@ -106,7 +112,13 @@ export interface BomLine {
   childItemCode: string;
   qtyPer: number;
   scrapPct: number;
+  recoverablePct?: number; // share of the wastage that can be recovered as scrap
+  alternativeItemCodes?: string[];
+  rounding?: QtyRounding;
 }
+
+export type QtyRounding = 'Up' | 'Nearest' | 'None';
+export type BomStatus = 'Draft' | 'Approved' | 'Obsolete';
 
 export interface BomMaster {
   bomCode: string;
@@ -114,6 +126,11 @@ export interface BomMaster {
   version: string;
   variant?: string;
   effectiveFrom: string; // yyyy-mm-dd
+  effectiveTo?: string;
+  status?: BomStatus; // missing = Approved (legacy records)
+  approvedBy?: string;
+  approvedAt?: string;
+  revisionNote?: string;
   lines: BomLine[];
   requiredSkills?: string;
 }
@@ -168,7 +185,8 @@ export type WorkOrderStatus =
   | 'Quality Inspection'
   | 'Rework Required'
   | 'Completed'
-  | 'Closed';
+  | 'Closed'
+  | 'Cancelled';
 
 export interface WorkOrderPartRequirement {
   itemCode: string;
@@ -236,6 +254,8 @@ export interface MaterialIssueLog {
   wastageQty: number;
   unitRate: number;
   scrapType: string;
+  kind?: 'Issue' | 'Return'; // missing = legacy combined entry
+  reason?: string;
   responsibleEmployee?: string;
   loggedAt: string; // yyyy-mm-dd
 }
@@ -254,6 +274,8 @@ export interface WastageLog {
   wastageQty: number;
   ratePerUnit: number; // Strictly in INR per matching UOM
   scrapRecoveryValue?: number;
+  recoverableQty?: number;
+  usageId?: string;
   loggedAt: string; // yyyy-mm-dd
 }
 
@@ -267,6 +289,43 @@ export interface Customer {
   email: string;
   address: string;
   gstNo?: string;
+  billingAddress?: string;
+  shippingAddress?: string;
+  paymentTerms?: string;
+  customerType?: string;
+  notes?: string;
+  documents?: OrderDocument[];
+  status?: 'Active' | 'Inactive';
+}
+
+export type WastageReason =
+  | 'Cutting Loss'
+  | 'Machining Loss'
+  | 'Material Defect'
+  | 'Operator Error'
+  | 'Rejection'
+  | 'Handling Damage'
+  | 'Other';
+
+/** Net usage + wastage of material that is already issued to the shop floor. */
+export interface MaterialUsageLog {
+  id: string;
+  date: string;
+  orderId?: string;
+  woNumber: string;
+  itemCode: string;
+  uom: Uom;
+  usedQty: number;
+  wastageQty: number;
+  reason?: WastageReason;
+  recoverableQty: number;
+  scrapValue: number;
+  unitRate: number;
+  opCode?: string;
+  remarks: string;
+  loggedBy: string;
+  reversalOf?: string;
+  reversed?: boolean;
 }
 
 export interface Supplier {
@@ -281,15 +340,16 @@ export interface Supplier {
 }
 
 export type OrderStatus =
-  | 'Draft'
-  | 'Confirmed'
-  | 'Planning'
-  | 'Material Procurement'
-  | 'Material Ready'
+  | 'New Order'
+  | 'Under Estimation'
+  | 'Estimation Completed'
+  | 'Awaiting Approval'
+  | 'Approved'
+  | 'Rejected'
+  | 'Production Scheduled'
   | 'Production In Progress'
-  | 'Quality Inspection'
-  | 'Rework Required'
   | 'Production Completed'
+  | 'Quality Inspection'
   | 'Packaging'
   | 'Ready for Dispatch'
   | 'Dispatched'
@@ -297,20 +357,32 @@ export type OrderStatus =
   | 'Closed'
   | 'Cancelled';
 
+/** Statuses used before schema v4. Only kept so old history stays readable. */
+export type LegacyOrderStatus =
+  | 'Draft'
+  | 'Confirmed'
+  | 'Planning'
+  | 'Material Procurement'
+  | 'Material Ready'
+  | 'Rework Required';
+
 export interface OrderStatusEvent {
   id: string;
-  status: OrderStatus;
+  status: OrderStatus | LegacyOrderStatus;
   changedBy: string;
   timestamp: string;
   remarks: string;
 }
 
 export interface OrderBomSnapshotLine {
+  parentCode?: string;
   childItemCode: string;
   itemName: string;
   uom: Uom;
   qtyPer: number;
   scrapPct: number;
+  recoverablePct?: number;
+  rounding?: QtyRounding;
   totalRequiredQty: number;
   unitCostSnapshot: number;
 }
@@ -322,6 +394,8 @@ export interface OrderPayment {
   method: string;
   reference: string;
   type: 'Advance' | 'Partial' | 'Final' | 'Refund';
+  reversalOf?: string;
+  reversed?: boolean;
 }
 
 export interface OrderDocument {
@@ -331,6 +405,18 @@ export interface OrderDocument {
   uploadedBy: string;
   uploadedAt: string;
   notes: string;
+  dataUrl?: string; // small files only (see MAX_ATTACHMENT_BYTES)
+  fileSize?: number;
+}
+
+export interface OrderLineItem {
+  productCode: string;
+  productName: string;
+  uom: Uom;
+  qty: number;
+  unitPrice: number;
+  spec: string;
+  bomCode?: string; // chosen BOM variant; missing = the version in force
 }
 
 export interface CustomerOrder {
@@ -363,6 +449,11 @@ export interface CustomerOrder {
   estimatedLabourCost: number;
   estimatedMachineCost: number;
   estimatedOverheadCost: number;
+  lineItems?: OrderLineItem[]; // missing = single product (legacy)
+  fgReserved?: Record<string, number>; // finished goods held for this order
+  shortClosedQty?: Record<string, number>; // quantity the customer agreed not to receive
+  shortCloseReason?: string;
+  inspectedOutsideLots?: Record<string, number>; // inspected in the old app without a finished lot behind them
   linkedWoNumbers: string[];
   statusHistory: OrderStatusEvent[];
   payments: OrderPayment[];
@@ -395,6 +486,8 @@ export interface InventoryTransaction {
   itemCode: string;
   uom: Uom;
   qtyChange: number; // + for in, - for out
+  reserveChange?: number;
+  reversalOf?: string;
   beforeQty: number;
   afterQty: number;
   unitCost: number;
@@ -492,6 +585,8 @@ export interface LabourEntry {
   completedQty: number;
   remarks: string;
   loggedBy: string;
+  reversalOf?: string;
+  reversed?: boolean;
 }
 
 export interface MachineUsageLog {
@@ -509,8 +604,12 @@ export interface MachineUsageLog {
   hourlyRate: number;
   operatingCost: number;
   maintenanceCost: number;
+  energyCost?: number;
+  operationCode?: string;
   remarks: string;
   loggedBy: string;
+  reversalOf?: string;
+  reversed?: boolean;
 }
 
 export type ExpenseCategory =
@@ -519,6 +618,7 @@ export type ExpenseCategory =
   | 'Maintenance'
   | 'Outsourced Processing'
   | 'Tooling'
+  | 'Consumables'
   | 'Procurement & Logistics'
   | 'Packaging'
   | 'Delivery'
@@ -536,6 +636,8 @@ export interface OrderExpense {
   paymentStatus: 'Pending' | 'Paid';
   documentRef: string;
   recordedBy: string;
+  reversalOf?: string;
+  reversed?: boolean;
 }
 
 export interface QualityCheckParam {
@@ -543,6 +645,21 @@ export interface QualityCheckParam {
   specification: string;
   actual: string;
   passed: boolean;
+}
+
+export interface QcTemplateParam {
+  parameter: string;
+  specification: string;
+  min?: number;
+  max?: number;
+  unit?: string;
+}
+
+export interface QcTemplate {
+  id: string;
+  name: string;
+  productCode: string; // '*' = any product
+  params: QcTemplateParam[];
 }
 
 export interface QualityInspection {
@@ -557,7 +674,14 @@ export interface QualityInspection {
   rejectedQty: number;
   reworkQty: number;
   defectCategory: string;
-  status: 'Approved' | 'Conditionally Approved' | 'Rejected' | 'Rework Required';
+  status: 'Approved' | 'Conditionally Approved' | 'Rejected' | 'Rework Required' | 'On Hold';
+  source?: 'Production' | 'Rework';
+  batchNo?: string;
+  fgUnitCost?: number;
+  releasedBy?: string;
+  releaseRemarks?: string;
+  reversalOf?: string;
+  reversed?: boolean;
   inspector: string;
   remarks: string;
   checklist: QualityCheckParam[];
@@ -578,6 +702,17 @@ export interface PackagingRecord {
   totalPackagingCost: number;
   responsibleEmployee: string;
   remarks: string;
+  reversalOf?: string;
+  reversed?: boolean;
+}
+
+export interface DeliveryEvent {
+  id: string;
+  date: string;
+  qty: number;
+  acknowledgement: string;
+  podRef: string;
+  recordedBy: string;
 }
 
 export interface DispatchRecord {
@@ -592,7 +727,8 @@ export interface DispatchRecord {
   deliveryExpense: number;
   invoiceNo: string;
   trackingNo: string;
-  status: 'Dispatched' | 'In Transit' | 'Delivered';
+  status: 'Dispatched' | 'In Transit' | 'Partially Delivered' | 'Delivered' | 'Cancelled';
+  deliveries?: DeliveryEvent[];
   deliveryDate?: string;
   deliveredQty: number;
   acknowledgement?: string;
@@ -610,6 +746,161 @@ export interface AuditLogEntry {
   entityType: string;
   entityId: string;
   details: string;
+}
+
+// === PRE-PRODUCTION ESTIMATION ===
+
+export type AllocationMethod =
+  | 'Per Unit'
+  | 'Per Batch'
+  | 'Per Machine Hour'
+  | 'Per Labour Hour'
+  | 'Fixed per Order'
+  | '% of Material Cost';
+
+export type AdditionalCostCategory =
+  | 'Electricity'
+  | 'Consumables'
+  | 'Maintenance'
+  | 'Tooling'
+  | 'Outsourced Processing'
+  | 'Factory Overhead'
+  | 'Packaging'
+  | 'Transportation'
+  | 'Loading & Unloading'
+  | 'Other';
+
+export interface EstimateMaterialLine {
+  parentCode?: string;
+  childItemCode: string;
+  itemName: string;
+  uom: Uom;
+  qtyPer: number;
+  netRequiredQty: number;
+  bomWastagePct?: number; // standard % from the BOM
+  plannedWastagePct: number;
+  wastageChangeReason?: string;
+  recoverablePct?: number;
+  rounding?: QtyRounding;
+  substituteFor?: string;
+  plannedWastageQty: number;
+  plannedIssueQty: number;
+  unitCost: number;
+  estimatedMaterialCost: number;
+  estimatedWastageCost: number;
+}
+
+export interface EstimateLabourLine {
+  parentCode?: string;
+  opSeq: number;
+  opCode: string;
+  opName: string;
+  employees: number;
+  estimatedHours: number;
+  overtimeHours: number;
+  hourlyRate: number;
+  shift: string;
+  skill?: string;
+  plannedCost: number;
+}
+
+export interface EstimateMachineLine {
+  parentCode?: string;
+  opSeq: number;
+  opCode: string;
+  opName: string;
+  machineId: string;
+  machineName: string;
+  plannedHours: number;
+  setupMinutes: number;
+  downtimeHours: number;
+  hourlyCost: number;
+  energyKwh: number;
+  parallelWithPrev: boolean;
+  plannedCost: number;
+}
+
+export interface EstimateAdditionalCostLine {
+  id: string;
+  category: AdditionalCostCategory;
+  label: string;
+  isDirect: boolean;
+  allocationMethod: AllocationMethod;
+  rate: number;
+  totalCost: number;
+}
+
+export interface EstimateApprovalChecklist {
+  orderConfirmed: boolean;
+  bomVerified: boolean;
+  materialsCalculated: boolean;
+  availabilityChecked: boolean;
+  wastageApproved: boolean;
+  labourEstimated: boolean;
+  machinesAllocated: boolean;
+  timelineConfirmed: boolean;
+  costReviewed: boolean;
+  profitReviewed: boolean;
+}
+
+export interface EstimateRevision {
+  revNo: number;
+  timestamp: string;
+  updatedBy: string;
+  reason: string;
+  prevTotalCost: number;
+  newTotalCost: number;
+  prevExpectedProfit: number;
+  newExpectedProfit: number;
+}
+
+export interface MachineBooking {
+  opSeq: number;
+  opName: string;
+  machineId: string;
+  start: string; // yyyy-mm-ddThh:mm local
+  end: string;
+}
+
+export interface ApprovedPlanSnapshot {
+  version: number;
+  approvedBy: string;
+  approvedAt: string;
+  bomVersion: string;
+  totalCost: number;
+  expectedProfit: number;
+  completionDate: string;
+  materials: EstimateMaterialLine[];
+  labour: EstimateLabourLine[];
+  machines: EstimateMachineLine[];
+  additionalCosts: EstimateAdditionalCostLine[];
+}
+
+export type EstimateStatus = 'Draft' | 'Estimation Completed' | 'Awaiting Approval' | 'Approved' | 'Rejected';
+
+export interface OrderEstimate {
+  orderId: string;
+  version: number;
+  status: EstimateStatus;
+  startDate: string;
+  completionDate: string;
+  workingDays: number;
+  hoursPerShift: number;
+  shiftsPerDay: number;
+  materials: EstimateMaterialLine[];
+  labour: EstimateLabourLine[];
+  machines: EstimateMachineLine[];
+  additionalCosts: EstimateAdditionalCostLine[];
+  checklist: EstimateApprovalChecklist;
+  reservationsApplied: boolean;
+  reservedMap?: Record<string, number>;
+  schedule?: MachineBooking[];
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectedReason?: string;
+  approvedPlans?: ApprovedPlanSnapshot[];
+  revisions: EstimateRevision[];
+  updatedAt: string;
 }
 
 export interface ErpCounters {
@@ -635,6 +926,7 @@ export interface ErpCounters {
   packSeq?: number;
   dispSeq?: number;
   auditSeq?: number;
+  usageSeq?: number;
 }
 
 export interface ToastMessage {
@@ -644,6 +936,8 @@ export interface ToastMessage {
 }
 
 export interface ErpPersistentState {
+  schemaVersion?: number;
+  fanDemoAdded?: boolean;
   selectedFy: string;
   selectedWoId: string;
   selectedMaterialWoId: string;
@@ -675,4 +969,7 @@ export interface ErpPersistentState {
   packagingRecords: PackagingRecord[];
   dispatchRecords: DispatchRecord[];
   auditLogs: AuditLogEntry[];
+  orderEstimates: OrderEstimate[];
+  materialUsageLogs: MaterialUsageLog[];
+  qcTemplates: QcTemplate[];
 }

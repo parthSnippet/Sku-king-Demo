@@ -22,7 +22,7 @@ import {
   MOTOR_ROUTINGS,
 } from './motorPartsDemoSeed';
 
-export const TODAY_ISO = '2026-12-17';
+export { TODAY_ISO } from '../utils/today';
 
 export const DEFAULT_OPERATIONS: OperationDef[] = [
   {
@@ -1003,6 +1003,9 @@ export function createInitialErpState(): ErpPersistentState {
   const motorDemo = createMotorDemoCollections();
 
   return {
+    orderEstimates: [],
+    materialUsageLogs: [],
+    qcTemplates: [],
     selectedFy: 'FY 2026-27',
     selectedWoId: 'SKP-WO-2026-00101',
     selectedMaterialWoId: 'SKP-WO-2026-00102',
@@ -1213,6 +1216,17 @@ export function formatINR(amount: number): string {
   }).format(amount || 0);
 }
 
+/** A price or rate per unit: paise are shown when there are any. */
+export function formatRate(amount: number): string {
+  const value = Math.round((amount || 0) * 100) / 100;
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(value);
+}
+
 export function formatSignedINR(amount: number): string {
   const rounded = Math.round(amount || 0);
   const absFormatted = new Intl.NumberFormat('en-IN', {
@@ -1231,7 +1245,7 @@ export function formatQty(num: number, uom: Uom = 'pcs'): string {
   }
   return new Intl.NumberFormat('en-IN', {
     minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: 3,
   }).format(num || 0);
 }
 
@@ -1263,6 +1277,7 @@ export function getStatusStyle(status: WorkOrderStatus): string {
     'Rework Required': 'bg-rose-50 text-rose-800 border-rose-200',
     Completed: 'bg-emerald-50 text-emerald-800 border-emerald-200',
     Closed: 'bg-zinc-100 text-zinc-700 border-zinc-300',
+    Cancelled: 'bg-rose-100 text-rose-900 border-rose-300',
   };
   return map[status] || 'bg-slate-100 text-slate-700 border-slate-200';
 }

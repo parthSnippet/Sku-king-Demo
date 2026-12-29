@@ -5,6 +5,7 @@ import { useErp } from '../context/ErpContext';
 import {
   formatDateDDMMMYYYY,
   formatINR,
+  formatRate,
   formatQty,
   formatSignedINR,
   TODAY_ISO,
@@ -16,11 +17,12 @@ import {
   getWorkOrderCompletionStats,
   isMaintenanceOverdue,
 } from '../utils/lotEngine';
+import { getSaleableOutput } from '../utils/orderProgress';
 
 const ALL_FINANCIAL_YEARS = ['FY 2024-25', 'FY 2025-26', 'FY 2026-27'];
 
 export function MachinesCostingPage() {
-  const { state, toggleMachineStatus } = useErp();
+  const { state, toggleMachineStatus, can } = useErp();
 
   const fyWorkOrders = useMemo(
     () => state.workOrders.filter((w) => w.fy === state.selectedFy),
@@ -32,7 +34,7 @@ export function MachinesCostingPage() {
     return fyWorkOrders.map((wo) => {
       const item = state.items.find((i) => i.code === wo.productCode);
       const stats = getWorkOrderCompletionStats(wo, state.jobLots, state.items);
-      const goodOutput = stats.completedQty;
+      const goodOutput = getSaleableOutput(state, wo);
 
       // Actual posted material issues for this WO
       const postedIssues = state.materialIssues.filter((m) => m.woNumber === wo.woNumber);
@@ -42,14 +44,14 @@ export function MachinesCostingPage() {
       );
 
       // If no explicit material issue posted yet, only apply BOM std cost on manufactured good+scrap output (never unstarted orders)
-      if (postedIssues.length === 0 && goodOutput + stats.scrapQty > 0) {
+      if (postedIssues.length === 0 && stats.completedQty + stats.scrapQty > 0) {
         const bom = getLatestBomForItem(wo.productCode, state.boms, wo.createdAt);
         if (bom) {
           for (const line of bom.lines) {
             const child = state.items.find((i) => i.code === line.childItemCode);
             if (!child) continue;
             materialCost +=
-              (goodOutput + stats.scrapQty) *
+              (stats.completedQty + stats.scrapQty) *
               line.qtyPer *
               (1 + (line.scrapPct || 0) / 100) *
               child.unitRate;
@@ -62,7 +64,8 @@ export function MachinesCostingPage() {
         .reduce((s, w) => s + w.wastageQty * w.ratePerUnit, 0);
 
       const conversionCost = wo.labourCost + wo.machineCost + wo.overheadCost;
-      const totalCost = Math.round(materialCost + conversionCost + wastageCost);
+      // Wasted material was issued first, so it is already inside the material cost.
+      const totalCost = Math.round(materialCost + conversionCost);
 
       const hasGoodOutput = goodOutput > 0;
       const revenue = hasGoodOutput
@@ -87,7 +90,7 @@ export function MachinesCostingPage() {
         marginPct,
       };
     });
-  }, [fyWorkOrders, state.items, state.jobLots, state.materialIssues, state.boms, state.wastageLogs]);
+  }, [fyWorkOrders, state]);
 
   // Dynamic FY Comparison computed from actual records across all years
   const fyComparison = useMemo(() => {
@@ -99,19 +102,16 @@ export function MachinesCostingPage() {
 
       for (const wo of orders) {
         const item = state.items.find((i) => i.code === wo.productCode);
-        const st = getWorkOrderCompletionStats(wo, state.jobLots, state.items);
-        if (wo.uom === 'pcs') deliveredPcs += st.completedQty;
-        if (st.completedQty > 0) {
-          goodRevenue += st.completedQty * (item?.sellingPrice || 0);
+        const good = getSaleableOutput(state, wo);
+        if (wo.uom === 'pcs') deliveredPcs += good;
+        if (good > 0) {
+          goodRevenue += good * (item?.sellingPrice || 0);
         }
         const issuesCost = state.materialIssues
           .filter((m) => m.woNumber === wo.woNumber)
           .reduce((s, m) => s + m.consumedQty * m.unitRate, 0);
-        const wasteCost = state.wastageLogs
-          .filter((w) => w.woNumber === wo.woNumber)
-          .reduce((s, w) => s + w.wastageQty * w.ratePerUnit, 0);
         totalCost +=
-          issuesCost + wasteCost + wo.labourCost + wo.machineCost + wo.overheadCost;
+          issuesCost + wo.labourCost + wo.machineCost + wo.overheadCost;
       }
 
       const profit = Math.round(goodRevenue - totalCost);
@@ -128,7 +128,7 @@ export function MachinesCostingPage() {
         margin,
       };
     });
-  }, [state.workOrders, state.items, state.jobLots, state.materialIssues, state.wastageLogs]);
+  }, [state]);
 
   const cycleVarianceRows = useMemo(
     () =>
@@ -204,7 +204,9 @@ export function MachinesCostingPage() {
                   <button
                     type="button"
                     onClick={() => toggleMachineStatus(m.id)}
-                    className={`border text-xs font-semibold px-2 py-0.5 rounded-md shrink-0 cursor-pointer ${statusClass}`}
+                    disabled={!can('manage_production')}
+                    title={can('manage_production') ? 'Change status' : undefined}
+                    className={`border text-xs font-semibold px-2 py-0.5 rounded-md shrink-0 cursor-pointer disabled:cursor-default ${statusClass}`}
                   >
                     {m.status}
                   </button>
@@ -217,7 +219,7 @@ export function MachinesCostingPage() {
                   </div>
                   <div>
                     <span className="text-slate-500 block">Hourly Rate</span>
-                    <strong>{formatINR(m.hourlyCost)}/hr</strong>
+                    <strong>{formatRate(m.hourlyCost)}/hr</strong>
                   </div>
                 </div>
 

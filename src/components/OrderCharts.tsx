@@ -50,8 +50,10 @@ export function OrderCharts({ order, breakdown, state }: OrderChartsProps) {
   const totalExpSum = Math.max(1, expCategories.reduce((s, e) => s + e.value, 0));
 
   // 5. Profitability vs Revenue
-  const revBase = breakdown.dispatchedQty > 0 ? breakdown.realizedRevenue : breakdown.netOrderRevenue;
-  const maxRevCost = Math.max(1, revBase, breakdown.totalActualOrderCost);
+  const revBase = breakdown.profitRevenue;
+  const costBase = breakdown.profitCost;
+  const maxRevCost = Math.max(1, revBase, costBase);
+  const cancelled = order.status === 'Cancelled';
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -180,7 +182,7 @@ export function OrderCharts({ order, breakdown, state }: OrderChartsProps) {
         <div className="space-y-2.5 text-xs font-mono tabular-nums">
           {[
             { label: 'Materials Issued', pct: breakdown.materialProgressPct, color: 'bg-slate-700' },
-            { label: 'QC Accepted Output', pct: breakdown.productionProgressPct, color: 'bg-blue-700' },
+            { label: 'Produced', pct: breakdown.productionProgressPct, color: 'bg-blue-700' },
             { label: 'Delivered to Customer', pct: breakdown.deliveryProgressPct, color: 'bg-emerald-600' },
           ].map((row) => (
             <div key={row.label}>
@@ -203,7 +205,7 @@ export function OrderCharts({ order, breakdown, state }: OrderChartsProps) {
           <div>
             <div className="flex justify-between mb-0.5">
               <span className="text-slate-600">
-                {breakdown.dispatchedQty > 0 ? 'Realized Net Revenue' : 'Projected Net Revenue'}
+                {breakdown.isRealised ? 'Net Revenue of Dispatched Units' : cancelled ? 'Net Revenue' : 'Projected Net Revenue'}
               </span>
               <span className="font-semibold text-slate-900">{formatINR(revBase)}</span>
             </div>
@@ -213,13 +215,15 @@ export function OrderCharts({ order, breakdown, state }: OrderChartsProps) {
           </div>
           <div>
             <div className="flex justify-between mb-0.5">
-              <span className="text-slate-600">Total Actual Cost</span>
-              <span className="font-semibold text-slate-900">{formatINR(breakdown.totalActualOrderCost)}</span>
+              <span className="text-slate-600">
+                {breakdown.isRealised ? 'Cost of Dispatched Units' : cancelled ? 'Total Actual Cost' : 'Projected Cost'}
+              </span>
+              <span className="font-semibold text-slate-900">{formatINR(costBase)}</span>
             </div>
             <div className="h-3 bg-slate-100 rounded-sm overflow-hidden">
               <div
                 className="h-full bg-slate-800"
-                style={{ width: `${(breakdown.totalActualOrderCost / maxRevCost) * 100}%` }}
+                style={{ width: `${(costBase / maxRevCost) * 100}%` }}
               />
             </div>
           </div>

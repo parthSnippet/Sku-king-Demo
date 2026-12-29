@@ -1,17 +1,15 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   ArrowRightLeft,
   CheckCircle2,
-  ClipboardList,
   Download,
   ExternalLink,
   Layers,
   Search,
-  ShoppingCart,
   Upload,
 } from 'lucide-react';
+import { ExecutiveDashboard } from '../components/ExecutiveDashboard';
 import { CellColorKey } from '../components/CellColorKey';
 import { useAuth } from '../context/AuthContext';
 import { useErp } from '../context/ErpContext';
@@ -20,17 +18,13 @@ import {
   formatINR,
   formatQty,
   getStatusStyle,
-  TODAY_ISO,
 } from '../data/initialErpData';
-import {
-  calculateOrderCostBreakdown,
-  calculateOrderMrp,
-  round2,
-} from '../utils/costingEngine';
 import {
   getCellKindStyle,
   getWorkOrderCompletionStats,
+  isOpenWorkOrder,
 } from '../utils/lotEngine';
+import { availableStock, isLowStock } from '../utils/orderProgress';
 import { hasPermission } from '../utils/permissions';
 
 export function ProductionDashboard() {
@@ -39,12 +33,12 @@ export function ProductionDashboard() {
     state,
     setActiveTab,
     openMesForWorkOrder,
-    openOrderDetails,
     openMoveModal,
     reconciliationAudit,
     exportErpJson,
     importErpJson,
     addToast,
+    canOpen,
   } = useErp();
 
   const canManageProducts = hasPermission(user?.role, 'manage_products');
@@ -89,15 +83,15 @@ export function ProductionDashboard() {
     for (const wo of fyWorkOrders) {
       const st = statsMap.get(wo.woNumber);
       if (!st) continue;
-      if (wo.status !== 'Closed' && wo.status !== 'Completed') {
+      if (isOpenWorkOrder(wo) && wo.status !== 'Completed') {
         activeOrders += 1;
       }
-      if (wo.status !== 'Closed') {
+      if (isOpenWorkOrder(wo)) {
         totalWipValue += st.wipValueInr;
       }
       if (wo.uom === 'pcs') {
         totalDeliveredPcs += st.completedQty;
-        totalRequiredPcs += wo.requiredQty;
+        if (wo.status !== 'Cancelled') totalRequiredPcs += wo.requiredQty;
       }
       fgValue += st.fgValueInr;
     }
@@ -164,67 +158,9 @@ export function ProductionDashboard() {
   }, [fyWorkOrders, statusFilter, itemFilter, searchQuery, state.items]);
 
   const lowStockItems = useMemo(
-    () => state.items.filter((i) => i.stockFree < i.minStock),
+    () => state.items.filter(isLowStock),
     [state.items]
   );
-
-  // Global End-to-End Customer Order, Inventory Valuation & Profit KPIs
-  const erpOverview = useMemo(() => {
-    const orders = state.customerOrders;
-    const closedStatuses = new Set(['Delivered', 'Closed', 'Cancelled']);
-    const pendingOrders = orders.filter((o) => !closedStatuses.has(o.status));
-    const delayedOrders = pendingOrders.filter(
-      (o) => o.expectedDeliveryDate && o.expectedDeliveryDate < TODAY_ISO
-    );
-
-    let totalOrderValue = 0;
-    let totalRealizedRevenue = 0;
-    let totalNetProfit = 0;
-    const shortageItems: Array<{ orderId: string; itemCode: string; itemName: string; shortageQty: number; uom: string }> = [];
-
-    for (const o of orders) {
-      if (o.status !== 'Cancelled') {
-        totalOrderValue += o.orderValue;
-        const cb = calculateOrderCostBreakdown(o, state);
-        totalRealizedRevenue += cb.realizedRevenue;
-        totalNetProfit += cb.netProfit;
-      }
-      if (!closedStatuses.has(o.status)) {
-        const mrp = calculateOrderMrp(o, state.items, orders);
-        for (const line of mrp) {
-          if (line.shortageQty > 0) {
-            shortageItems.push({
-              orderId: o.orderId,
-              itemCode: line.childItemCode,
-              itemName: line.itemName,
-              shortageQty: line.shortageQty,
-              uom: line.uom,
-            });
-          }
-        }
-      }
-    }
-
-    const rawStockValue = state.items
-      .filter((i) => i.category === 'Raw Materials' || i.category === 'Components' || i.type === 'raw' || i.type === 'part')
-      .reduce((s, i) => s + i.stockFree * (i.avgCost || i.unitRate), 0);
-
-    const fgStockValue = state.items
-      .filter((i) => i.category === 'Finished Goods' || i.type === 'finished')
-      .reduce((s, i) => s + i.stockFree * (i.avgCost || i.unitRate), 0);
-
-    return {
-      totalOrders: orders.length,
-      pendingCount: pendingOrders.length,
-      delayedCount: delayedOrders.length,
-      totalOrderValue: round2(totalOrderValue),
-      totalRealizedRevenue: round2(totalRealizedRevenue),
-      totalNetProfit: round2(totalNetProfit),
-      rawStockValue: round2(rawStockValue),
-      fgStockValue: round2(fgStockValue),
-      shortageItems,
-    };
-  }, [state]);
 
   const handleExport = () => {
     try {
@@ -263,11 +199,10 @@ export function ProductionDashboard() {
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Production Control — {state.selectedFy}
+            Dashboard
           </h2>
           <p className="text-sm text-slate-500 mt-1">
-            Lot-reconciled shopfloor overview. Completion %, WIP value, and wastage are scoped strictly to{' '}
-            <span className="font-semibold text-slate-700">{state.selectedFy}</span>.
+            Orders, cost, stock and production from live entries. Work order figures below are for {state.selectedFy}.
           </p>
         </div>
 
@@ -282,22 +217,22 @@ export function ProductionDashboard() {
               <span>Add / Setup Products</span>
             </button>
           )}
-          <button
+          {hasPermission(user?.role, 'view_reports') && <button
             type="button"
             onClick={handleExport}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export JSON</span>
-          </button>
-          <button
+          </button>}
+          {hasPermission(user?.role, 'reset_data') && <button
             type="button"
             onClick={() => importInputRef.current?.click()}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Import JSON</span>
-          </button>
+          </button>}
           <input
             ref={importInputRef}
             type="file"
@@ -309,101 +244,7 @@ export function ProductionDashboard() {
         </div>
       </div>
 
-      {/* Executive End-to-End ERP Strip */}
-      {canViewOrders && (
-        <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <button
-            type="button"
-            onClick={() => setActiveTab('orders')}
-            className="text-left bg-white hover:bg-slate-50 rounded-xl border border-slate-200 p-4 sm:p-5 space-y-1.5 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500">Customer Orders</p>
-              <ClipboardList className="w-4 h-4 text-blue-700 shrink-0" />
-            </div>
-            <p className="text-2xl font-bold text-slate-900 tabular-nums">
-              {erpOverview.totalOrders}{' '}
-              <span className="text-sm font-medium text-slate-500">
-                ({erpOverview.pendingCount} active)
-              </span>
-            </p>
-            <p className="text-xs text-slate-600 tabular-nums flex items-center justify-between">
-              <span>
-                Book: <strong className="font-mono">{formatINR(erpOverview.totalOrderValue)}</strong>
-                {erpOverview.delayedCount > 0 && (
-                  <span className="text-rose-700 font-semibold ml-1.5">
-                    · {erpOverview.delayedCount} delayed
-                  </span>
-                )}
-              </span>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('materials')}
-            className="text-left bg-white hover:bg-slate-50 rounded-xl border border-slate-200 p-4 sm:p-5 space-y-1.5 transition-colors cursor-pointer"
-          >
-            <p className="text-xs font-medium text-slate-500">Inventory Valuation (Free)</p>
-            <p className="text-2xl font-bold text-slate-900 tabular-nums">
-              {formatINR(erpOverview.rawStockValue)}
-            </p>
-            <p className="text-xs text-slate-600 font-mono tabular-nums">
-              RM/Comp · FG Value: {formatINR(erpOverview.fgStockValue)}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('reports')}
-            className="text-left bg-white hover:bg-slate-50 rounded-xl border border-slate-200 p-4 sm:p-5 space-y-1.5 transition-colors cursor-pointer"
-          >
-            <p className="text-xs font-medium text-slate-500">Order Revenue & Net Profit</p>
-            <p
-              className={`text-2xl font-bold tabular-nums ${
-                erpOverview.totalNetProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
-              }`}
-            >
-              {erpOverview.totalNetProfit >= 0 ? '+' : ''}
-              {formatINR(erpOverview.totalNetProfit)}
-            </p>
-            <p className="text-xs text-slate-600 font-mono tabular-nums">
-              Realized Sales: {formatINR(erpOverview.totalRealizedRevenue)}
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              erpOverview.shortageItems.length > 0
-                ? openOrderDetails(erpOverview.shortageItems[0].orderId)
-                : setActiveTab('procurement')
-            }
-            className={`text-left rounded-xl border p-4 sm:p-5 space-y-1.5 transition-colors cursor-pointer ${
-              erpOverview.shortageItems.length > 0
-                ? 'bg-amber-50/70 hover:bg-amber-50 border-amber-200'
-                : 'bg-white hover:bg-slate-50 border-slate-200'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-600">Material Shortages & Low Stock</p>
-              <ShoppingCart className="w-4 h-4 text-amber-700 shrink-0" />
-            </div>
-            <p className="text-2xl font-bold text-slate-900 tabular-nums">
-              {erpOverview.shortageItems.length}{' '}
-              <span className="text-sm font-medium text-slate-500">
-                MRP / {lowStockItems.length} min
-              </span>
-            </p>
-            <p className="text-xs text-slate-600 truncate">
-              {erpOverview.shortageItems.length > 0
-                ? `${erpOverview.shortageItems[0].orderId}: ${erpOverview.shortageItems[0].itemName} (${erpOverview.shortageItems[0].shortageQty} ${erpOverview.shortageItems[0].uom})`
-                : 'All active orders covered by stock'}
-            </p>
-          </button>
-        </section>
-      )}
+      {canViewOrders && <ExecutiveDashboard />}
 
       {/* KPI Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -643,7 +484,7 @@ export function ProductionDashboard() {
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
-                          {wo.status !== 'Closed' && hasMovable && (
+                          {isOpenWorkOrder(wo) && hasMovable && (
                             <button
                               type="button"
                               onClick={() => openMoveModal(wo.woNumber)}
@@ -653,14 +494,14 @@ export function ProductionDashboard() {
                               <span>Move</span>
                             </button>
                           )}
-                          <button
+                          {canOpen('mes') && <button
                             type="button"
                             onClick={() => openMesForWorkOrder(wo.woNumber)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
                           >
                             <span>WIP Matrix</span>
                             <ExternalLink className="w-3.5 h-3.5" />
-                          </button>
+                          </button>}
                         </div>
                       </td>
                     </tr>
@@ -678,7 +519,7 @@ export function ProductionDashboard() {
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-600" />
             <h3 className="text-sm font-bold text-slate-900">
-              Warehouse Free Stock Below Reorder Level ({lowStockItems.length})
+              Available Stock Below Reorder Level ({lowStockItems.length})
             </h3>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -694,7 +535,7 @@ export function ProductionDashboard() {
                 </div>
                 <div className="text-right font-mono tabular-nums shrink-0">
                   <p className="font-bold text-rose-700">
-                    {formatQty(it.stockFree, it.uom)} {it.uom}
+                    {formatQty(availableStock(it), it.uom)} {it.uom}
                   </p>
                   <p className="text-[11px] text-slate-500">
                     Min: {formatQty(it.minStock, it.uom)} {it.uom}

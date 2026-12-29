@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import { useErp } from '../context/ErpContext';
-import { formatDateDDMMMYYYY, formatINR, formatQty, formatSignedINR } from '../data/initialErpData';
+import { formatDateDDMMMYYYY, formatINR, formatQty, formatRate, formatSignedINR } from '../data/initialErpData';
 import { calculateOrderCostBreakdown, downloadCsv } from '../utils/costingEngine';
+import { getMaterialPositions, newestTransactions } from '../utils/orderProgress';
 
 type ReportId =
   | 'order-pl'
   | 'inv-val'
   | 'stock-mov'
+  | 'consumption'
   | 'purchase'
   | 'labour'
   | 'machine'
@@ -18,7 +20,7 @@ type ReportId =
   | 'audit';
 
 export function ReportsPage() {
-  const { state, addToast } = useErp();
+  const { state, addToast, openOrderDetails } = useErp();
   const [report, setReport] = useState<ReportId>('order-pl');
   const [search, setSearch] = useState('');
 
@@ -44,7 +46,7 @@ export function ReportsPage() {
 
   const stockMovRows = useMemo(
     () =>
-      state.inventoryTransactions.filter(
+      newestTransactions(state).filter(
         (t) =>
           !q ||
           t.id.toLowerCase().includes(q) ||
@@ -54,6 +56,14 @@ export function ReportsPage() {
           t.referenceId.toLowerCase().includes(q)
       ),
     [state.inventoryTransactions, q]
+  );
+
+  const consumptionRows = useMemo(
+    () =>
+      state.customerOrders
+        .flatMap((order) => getMaterialPositions(state, order).map((m) => ({ order, m })))
+        .filter(({ order, m }) => m.issuedQty > 0 && (!q || [order.orderId, order.customerName, m.itemCode, m.itemName].some((x) => x.toLowerCase().includes(q)))),
+    [state, q]
   );
 
   const purchaseRows = useMemo(
@@ -136,17 +146,20 @@ export function ReportsPage() {
   );
 
   const customerSalesRows = useMemo(() => {
-    const map = state.customerOrders.reduce((acc, o) => {
+    const map = state.customerOrders.filter((o) => o.status !== 'Cancelled').reduce((acc, o) => {
       const brk = calculateOrderCostBreakdown(o, state);
-      const prev = acc.get(o.customerName) || { orders: 0, sales: 0, cost: 0, profit: 0 };
+      const prev = acc.get(o.customerName) || { orders: 0, sales: 0, cost: 0, revenue: 0, dispatchedCost: 0, profit: 0, expected: 0 };
       acc.set(o.customerName, {
         orders: prev.orders + 1,
-        sales: prev.sales + o.orderValue,
+        sales: prev.sales + brk.netOrderRevenue,
         cost: prev.cost + brk.totalActualOrderCost,
-        profit: prev.profit + brk.netProfit,
+        revenue: prev.revenue + brk.realizedRevenue,
+        dispatchedCost: prev.dispatchedCost + brk.costOfDispatched,
+        profit: prev.profit + (brk.isRealised ? brk.netProfit : 0),
+        expected: prev.expected + (brk.isRealised ? 0 : brk.netProfit),
       });
       return acc;
-    }, new Map<string, { orders: number; sales: number; cost: number; profit: number }>());
+    }, new Map<string, { orders: number; sales: number; cost: number; revenue: number; dispatchedCost: number; profit: number; expected: number }>());
     return Array.from(map.entries()).filter(
       ([name]) => !q || name.toLowerCase().includes(q)
     );
@@ -171,25 +184,29 @@ export function ReportsPage() {
     if (report === 'order-pl') {
       downloadCsv(
         'order-profit-loss-report.csv',
-        ['Order ID', 'Customer', 'Product', 'Qty', 'Order Value', 'Mfg Cost', 'Direct Order Cost', 'Total Cost', 'Net Profit', 'Margin %', 'Status'],
+        ['Order ID', 'Customer', 'Product', 'Qty', 'Order Value', 'Estimated Cost', 'Mfg Cost', 'Direct Order Cost', 'Total Cost', 'Net Profit', 'Margin %', 'Status', 'Profit Based On', 'Revenue Counted', 'Cost Counted'],
         orderPlRows.map(({ order, brk }) => [
           order.orderId,
           order.customerName,
           order.productName,
           order.orderQty,
           order.orderValue,
+          brk.estimatedTotalCost,
           brk.manufacturingCost,
           brk.directOrderCost,
           brk.totalActualOrderCost,
           brk.netProfit,
           brk.profitMarginPct,
           order.status,
+          order.status === 'Cancelled' ? 'Cancelled' : brk.isRealised ? 'Dispatched goods' : 'Expected',
+          brk.profitRevenue,
+          brk.profitCost,
         ])
       );
     } else if (report === 'inv-val') {
       downloadCsv(
         'inventory-valuation-report.csv',
-        ['Item Code', 'Name', 'Category', 'UOM', 'Stock Free', 'Reserved', 'Avg Cost', 'Stock Value'],
+        ['Item Code', 'Name', 'Category', 'UOM', 'Physical', 'Reserved', 'Avg Cost', 'Stock Value'],
         invValRows.map((i) => [
           i.code,
           i.name,
@@ -204,9 +221,18 @@ export function ReportsPage() {
     } else if (report === 'stock-mov') {
       downloadCsv(
         'stock-movement-report.csv',
-        ['TXN ID', 'Date', 'Type', 'Item', 'Change', 'Before', 'After', 'Value', 'Ref', 'Performed By'],
+        ['TXN ID', 'Date', 'Type', 'Item', 'Change', 'Before', 'After', 'Value', 'Ref', 'Performed By', 'Reserve Change'],
         stockMovRows.map((t) => [
-          t.id, t.txnDate, t.type, t.itemCode, t.qtyChange, t.beforeQty, t.afterQty, t.totalValue, t.referenceId, t.performedBy,
+          t.id, t.txnDate, t.type, t.itemCode, t.qtyChange, t.beforeQty, t.afterQty, t.totalValue, t.referenceId, t.performedBy, t.reserveChange || 0,
+        ])
+      );
+    } else if (report === 'consumption') {
+      downloadCsv(
+        'material-consumption-report.csv',
+        ['Order ID', 'Customer', 'Item', 'Name', 'UOM', 'Planned', 'Issued', 'Returned', 'Used', 'Wasted', 'Recoverable Scrap', 'On Shop Floor', 'Planned Cost', 'Actual Cost', 'Difference'],
+        consumptionRows.map(({ order, m }) => [
+          order.orderId, order.customerName, m.itemCode, m.itemName, m.uom, m.plannedIssueQty, m.issuedQty, m.returnedQty, m.usedQty, m.wastageQty, m.recoverableQty, m.onFloorQty,
+          Number((m.netIssuedValue - m.costVariance).toFixed(2)), m.netIssuedValue, m.costVariance,
         ])
       );
     } else if (report === 'purchase') {
@@ -258,8 +284,8 @@ export function ReportsPage() {
     } else if (report === 'customer-sales') {
       downloadCsv(
         'customer-sales-report.csv',
-        ['Customer', 'Orders', 'Total Sales Value', 'Total Cost', 'Net Profit'],
-        customerSalesRows.map(([name, s]) => [name, s.orders, s.sales, s.cost, s.profit])
+        ['Customer', 'Orders', 'Total Sales Value', 'Total Cost', 'Net Profit', 'Dispatched Revenue', 'Cost of Dispatched', 'Expected Profit on Undispatched Orders'],
+        customerSalesRows.map(([name, s]) => [name, s.orders, s.sales, s.cost, s.profit, s.revenue, s.dispatchedCost, s.expected])
       );
     } else if (report === 'audit') {
       downloadCsv(
@@ -275,6 +301,7 @@ export function ReportsPage() {
     { id: 'order-pl', label: 'Order P&L' },
     { id: 'inv-val', label: 'Inventory Valuation' },
     { id: 'stock-mov', label: 'Stock Movements' },
+    { id: 'consumption', label: 'Material Consumption' },
     { id: 'purchase', label: 'Purchases' },
     { id: 'labour', label: 'Labour Cost' },
     { id: 'machine', label: 'Machine Utilization' },
@@ -341,6 +368,7 @@ export function ReportsPage() {
                   <th className="py-3 px-4">Order</th>
                   <th className="py-3 px-4">Customer & Product</th>
                   <th className="py-3 px-4 text-right">Order Value</th>
+                  <th className="py-3 px-4 text-right">Estimated Cost</th>
                   <th className="py-3 px-4 text-right">Mfg Cost</th>
                   <th className="py-3 px-4 text-right">Total Cost</th>
                   <th className="py-3 px-4 text-right">Net Profit / Margin</th>
@@ -348,14 +376,19 @@ export function ReportsPage() {
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
                 {orderPlRows.map(({ order, brk }) => (
-                  <tr key={order.orderId}>
-                    <td className="py-3 px-4 font-bold">{order.orderId}</td>
+                  <tr key={order.orderId} className="hover:bg-slate-50 cursor-pointer" onClick={() => openOrderDetails(order.orderId, 'costs')}>
+                    <td className="py-3 px-4 font-bold text-blue-800">{order.orderId}</td>
                     <td className="py-3 px-4 font-sans">{order.customerName} — {order.productName}</td>
                     <td className="py-3 px-4 text-right">{formatINR(order.orderValue)}</td>
+                    <td className="py-3 px-4 text-right">{formatINR(brk.estimatedTotalCost)}</td>
                     <td className="py-3 px-4 text-right">{formatINR(brk.manufacturingCost)}</td>
                     <td className="py-3 px-4 text-right">{formatINR(brk.totalActualOrderCost)}</td>
                     <td className={`py-3 px-4 text-right font-bold ${brk.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
                       {formatSignedINR(brk.netProfit)} ({brk.profitMarginPct}%)
+                      <span className="block font-normal text-slate-500 whitespace-nowrap">
+                        {formatINR(brk.profitRevenue)} - {formatINR(brk.profitCost)}
+                      </span>
+                      <span className="block font-sans font-normal text-slate-500">{order.status === 'Cancelled' ? 'cancelled' : brk.isRealised ? 'on dispatched goods' : 'expected'}</span>
                     </td>
                   </tr>
                 ))}
@@ -369,7 +402,7 @@ export function ReportsPage() {
                 <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
                   <th className="py-3 px-4">Item</th>
                   <th className="py-3 px-4">Category</th>
-                  <th className="py-3 px-4 text-right">Available</th>
+                  <th className="py-3 px-4 text-right">Physical</th>
                   <th className="py-3 px-4 text-right">Reserved</th>
                   <th className="py-3 px-4 text-right">Avg Cost</th>
                   <th className="py-3 px-4 text-right">Total Value</th>
@@ -382,7 +415,7 @@ export function ReportsPage() {
                       <td className="py-2.5 px-4 font-sans">{i.category || i.type}</td>
                       <td className="py-2.5 px-4 text-right">{formatQty(i.stockFree, i.uom)} {i.uom}</td>
                       <td className="py-2.5 px-4 text-right">{formatQty(i.reservedStock || 0, i.uom)}</td>
-                      <td className="py-2.5 px-4 text-right">{formatINR(i.avgCost || i.unitRate)}</td>
+                      <td className="py-2.5 px-4 text-right">{formatRate(i.avgCost || i.unitRate)}</td>
                       <td className="py-2.5 px-4 text-right font-bold">{formatINR(i.stockFree * (i.avgCost || i.unitRate))}</td>
                     </tr>
                   ))}
@@ -398,6 +431,7 @@ export function ReportsPage() {
                   <th className="py-3 px-4">Type</th>
                   <th className="py-3 px-4">Item</th>
                   <th className="py-3 px-4 text-right">Delta</th>
+                  <th className="py-3 px-4 text-right">Reserved</th>
                   <th className="py-3 px-4 text-right">Before → After</th>
                   <th className="py-3 px-4">By / Ref</th>
                 </tr>
@@ -408,11 +442,50 @@ export function ReportsPage() {
                     <td className="py-2.5 px-4">{t.id} · {formatDateDDMMMYYYY(t.txnDate)}</td>
                     <td className="py-2.5 px-4 font-sans font-semibold">{t.type}</td>
                     <td className="py-2.5 px-4">{t.itemCode}</td>
-                    <td className={`py-2.5 px-4 text-right font-bold ${t.qtyChange >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{t.qtyChange > 0 ? '+' : ''}{t.qtyChange} {t.uom}</td>
+                    <td className={`py-2.5 px-4 text-right font-bold ${t.qtyChange > 0 ? 'text-emerald-700' : t.qtyChange < 0 ? 'text-rose-700' : 'text-slate-500'}`}>{t.qtyChange > 0 ? '+' : ''}{t.qtyChange} {t.uom}</td>
+                    <td className="py-2.5 px-4 text-right">{t.reserveChange ? `${t.reserveChange > 0 ? '+' : ''}${t.reserveChange}` : '-'}</td>
                     <td className="py-2.5 px-4 text-right">{t.beforeQty} → {t.afterQty}</td>
                     <td className="py-2.5 px-4 font-sans">{t.performedBy} ({t.referenceId})</td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          )}
+
+          {report === 'consumption' && (
+            <table className="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                  <th className="py-3 px-4">Order</th>
+                  <th className="py-3 px-4">Material</th>
+                  <th className="py-3 px-4 text-right">Planned</th>
+                  <th className="py-3 px-4 text-right">Issued</th>
+                  <th className="py-3 px-4 text-right">Returned</th>
+                  <th className="py-3 px-4 text-right">Used</th>
+                  <th className="py-3 px-4 text-right">Wasted</th>
+                  <th className="py-3 px-4 text-right">On shop floor</th>
+                  <th className="py-3 px-4 text-right">Actual cost</th>
+                  <th className="py-3 px-4 text-right">Against plan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                {consumptionRows.map(({ order, m }) => (
+                  <tr key={`${order.orderId}-${m.itemCode}`} className="hover:bg-slate-50 cursor-pointer" onClick={() => openOrderDetails(order.orderId, 'consumption')}>
+                    <td className="py-2.5 px-4 font-bold text-blue-800">{order.orderId}</td>
+                    <td className="py-2.5 px-4 font-sans"><strong>{m.itemCode}</strong> · {m.itemName}</td>
+                    <td className="py-2.5 px-4 text-right">{formatQty(m.plannedIssueQty, m.uom)} {m.uom}</td>
+                    <td className="py-2.5 px-4 text-right">{formatQty(m.issuedQty, m.uom)}</td>
+                    <td className="py-2.5 px-4 text-right">{formatQty(m.returnedQty, m.uom)}</td>
+                    <td className="py-2.5 px-4 text-right">{formatQty(m.usedQty, m.uom)}</td>
+                    <td className="py-2.5 px-4 text-right">{formatQty(m.wastageQty, m.uom)}</td>
+                    <td className="py-2.5 px-4 text-right">{formatQty(m.onFloorQty, m.uom)}</td>
+                    <td className="py-2.5 px-4 text-right font-bold">{formatINR(m.netIssuedValue)}</td>
+                    <td className={`py-2.5 px-4 text-right ${m.costVariance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{formatSignedINR(m.costVariance)}</td>
+                  </tr>
+                ))}
+                {consumptionRows.length === 0 && (
+                  <tr><td colSpan={10} className="py-6 px-4 text-center font-sans text-slate-500">No material has been issued to an order yet.</td></tr>
+                )}
               </tbody>
             </table>
           )}
@@ -579,7 +652,10 @@ export function ReportsPage() {
                   <th className="py-3 px-4 text-right">Orders</th>
                   <th className="py-3 px-4 text-right">Total Sales Value</th>
                   <th className="py-3 px-4 text-right">Total Cost</th>
+                  <th className="py-3 px-4 text-right">Dispatched Revenue</th>
+                  <th className="py-3 px-4 text-right">Cost of Dispatched</th>
                   <th className="py-3 px-4 text-right">Net Profit</th>
+                  <th className="py-3 px-4 text-right">Expected on Open Orders</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
@@ -589,7 +665,10 @@ export function ReportsPage() {
                     <td className="py-2.5 px-4 text-right">{s.orders}</td>
                     <td className="py-2.5 px-4 text-right">{formatINR(s.sales)}</td>
                     <td className="py-2.5 px-4 text-right">{formatINR(s.cost)}</td>
+                    <td className="py-2.5 px-4 text-right">{formatINR(s.revenue)}</td>
+                    <td className="py-2.5 px-4 text-right">{formatINR(s.dispatchedCost)}</td>
                     <td className={`py-2.5 px-4 text-right font-bold ${s.profit >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{formatSignedINR(s.profit)}</td>
+                    <td className="py-2.5 px-4 text-right text-slate-600">{formatSignedINR(s.expected)}</td>
                   </tr>
                 ))}
               </tbody>

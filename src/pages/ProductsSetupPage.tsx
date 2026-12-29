@@ -12,9 +12,12 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import { BomPanel, QcTemplatePanel } from '../components/ProductMasters';
+import { Btn, readFile } from '../components/ui';
 import { useErp } from '../context/ErpContext';
-import { formatINR, formatQty, TODAY_ISO } from '../data/initialErpData';
+import { formatINR, formatQty, formatRate, TODAY_ISO } from '../data/initialErpData';
 import {
+  InventoryCategory,
   ItemMaster,
   ItemType,
   MakeOrBuy,
@@ -24,10 +27,30 @@ import {
 } from '../types/erp';
 import { getLatestBomForItem } from '../utils/lotEngine';
 
+const DEFAULT_CATEGORY: Record<ItemType, InventoryCategory> = { finished: 'Finished Goods', part: 'Semi-Finished Goods', raw: 'Raw Materials' };
+const DEFAULT_BAY: Record<ItemType, string> = { finished: 'FG-BAY-01', part: 'WIP-RACK-A', raw: 'WH-01 Raw Bay' };
+const IN_HOUSE = 'In-House Manufacturing';
+const CATEGORIES: InventoryCategory[] = [
+  'Raw Materials', 'Components', 'Work In Progress (WIP)', 'Semi-Finished Goods', 'Finished Goods', 'Packaging Materials', 'Consumables', 'Rejected Materials', 'Scrap',
+];
+
+const FIXED_WORK_CENTRES: Record<string, string> = {
+  'QC-LAB-01': 'Quality Inspection Lab',
+  'FG-BAY-01': 'Packing & Dispatch Bay 1',
+  'FG-BAY-02': 'Packing & Dispatch Bay 2',
+};
+
 interface DraftBomRow {
   childItemCode: string;
   qtyPer: number;
   scrapPct: number;
+}
+
+/** The first free code after the last operation. */
+function nextOpCode(ops: OperationDef[]): string {
+  let n = ops.length + 1;
+  while (ops.some((o) => o.opCode === `OP-${String(n).padStart(2, '0')}`)) n += 1;
+  return `OP-${String(n).padStart(2, '0')}`;
 }
 
 export function ProductsSetupPage() {
@@ -37,13 +60,19 @@ export function ProductsSetupPage() {
     upsertItem,
     saveOperationsList,
     addToast,
+    can,
   } = useErp();
+  const mayDesign = can('manage_products');
+  const mayAddMaterial = mayDesign || can('manage_inventory');
 
-  const [viewMode, setViewMode] = useState<'list' | 'builder' | 'operations'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'builder' | 'operations' | 'bom' | 'qc'>('list');
+  const [bomProduct, setBomProduct] = useState('');
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | ItemType>('ALL');
 
   // === Guided Product Builder State ===
+  /** Code of the product being changed; empty for a new one. */
+  const [editingCode, setEditingCode] = useState('');
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [uom, setUom] = useState<Uom>('pcs');
@@ -53,9 +82,13 @@ export function ProductsSetupPage() {
   const [sellingPrice, setSellingPrice] = useState<number>(125);
   const [stockFree, setStockFree] = useState<number>(0);
   const [minStock, setMinStock] = useState<number>(100);
-  const [warehouse, setWarehouse] = useState('FG-BAY-01');
-  const [supplier, setSupplier] = useState('In-House Manufacturing');
+  const [warehouse, setWarehouse] = useState(DEFAULT_BAY.finished);
+  const [supplier, setSupplier] = useState(IN_HOUSE);
   const [spec, setSpec] = useState('');
+  const [category, setCategory] = useState<InventoryCategory>('Finished Goods');
+  const [description, setDescription] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [status, setStatus] = useState<'Active' | 'Inactive'>('Active');
 
   const [bomRows, setBomRows] = useState<DraftBomRow[]>([]);
   const [processSteps, setProcessSteps] = useState<RoutingStep[]>([]);
@@ -71,7 +104,7 @@ export function ProductsSetupPage() {
   const [opsDraft, setOpsDraft] = useState<OperationDef[]>(() =>
     state.operations.map((o) => ({ ...o }))
   );
-  const [newOpCode, setNewOpCode] = useState(`OP-${state.operations.length + 1}`);
+  const [newOpCode, setNewOpCode] = useState(() => nextOpCode(state.operations));
   const [newOpName, setNewOpName] = useState('');
   const [newOpWc, setNewOpWc] = useState(state.machines[0]?.id || 'SKP-MJ-2026-01');
   const [newOpManpower, setNewOpManpower] = useState<number>(2);
@@ -85,6 +118,7 @@ export function ProductsSetupPage() {
   const openNewProductBuilder = () => {
     const firstOp = state.operations[0];
     const defaultRm = state.items.find((i) => i.type === 'raw');
+    setEditingCode('');
     setCode('');
     setName('');
     setUom('pcs');
@@ -94,9 +128,13 @@ export function ProductsSetupPage() {
     setSellingPrice(0);
     setStockFree(0);
     setMinStock(100);
-    setWarehouse('FG-BAY-01');
-    setSupplier('In-House Manufacturing');
+    setWarehouse(DEFAULT_BAY.finished);
+    setSupplier(IN_HOUSE);
     setSpec('');
+    setCategory('Finished Goods');
+    setDescription('');
+    setImageUrl('');
+    setStatus('Active');
     setBomRows(
       defaultRm ? [{ childItemCode: defaultRm.code, qtyPer: 0.5, scrapPct: 2 }] : []
     );
@@ -125,6 +163,7 @@ export function ProductsSetupPage() {
   const openEditProductBuilder = (item: ItemMaster) => {
     const latestBom = getLatestBomForItem(item.code, state.boms, TODAY_ISO);
     const routing = state.routings[item.code] || [];
+    setEditingCode(item.code);
     setCode(item.code);
     setName(item.name);
     setUom(item.uom);
@@ -137,6 +176,10 @@ export function ProductsSetupPage() {
     setWarehouse(item.warehouse);
     setSupplier(item.supplier);
     setSpec(item.spec);
+    setCategory(item.category || DEFAULT_CATEGORY[item.type]);
+    setDescription(item.description || '');
+    setImageUrl(item.imageUrl || '');
+    setStatus(item.status || 'Active');
     setBomRows(
       latestBom
         ? latestBom.lines.map((l) => ({
@@ -158,9 +201,24 @@ export function ProductsSetupPage() {
     setViewMode('builder');
   };
 
+  const changeSource = (next: MakeOrBuy) => {
+    setMakeOrBuy(next);
+    setSupplier((cur) => (next === 'make' ? IN_HOUSE : cur === IN_HOUSE ? '' : cur));
+  };
+
+  const changeType = (next: ItemType) => {
+    setType(next);
+    setCategory(DEFAULT_CATEGORY[next]);
+    setWarehouse((cur) => (Object.values(DEFAULT_BAY).includes(cur) ? DEFAULT_BAY[next] : cur));
+    changeSource(next === 'raw' ? 'buy' : 'make');
+  };
+
   const builderSummary = useMemo(() => {
+    // A bought item has no materials or processes of its own.
+    const rows = makeOrBuy === 'make' ? bomRows : [];
+    const steps = makeOrBuy === 'make' ? processSteps : [];
     let materialCostPerUnit = 0;
-    for (const row of bomRows) {
+    for (const row of rows) {
       const mat = state.items.find((i) => i.code === row.childItemCode);
       if (!mat) continue;
       const grossQty = (Number(row.qtyPer) || 0) * (1 + (Number(row.scrapPct) || 0) / 100);
@@ -173,7 +231,7 @@ export function ProductsSetupPage() {
     let totalWorkerSlots = 0;
     let labourCostPerUnit = 0;
 
-    for (const step of processSteps) {
+    for (const step of steps) {
       const sec = Number(step.cycleTimePerPcSec) || 0;
       const setup = Number(step.setupTimeMin) || 0;
       const workers = Math.max(1, Number(step.manpowerCount) || 1);
@@ -188,7 +246,7 @@ export function ProductsSetupPage() {
     const estimatedTotalCost = Number((materialCostPerUnit + labourCostPerUnit).toFixed(2));
     const workerHoursPer100 = Number(
       (
-        processSteps.reduce(
+        steps.reduce(
           (sum, st) =>
             sum +
             ((100 * (Number(st.cycleTimePerPcSec) || 0)) / 3600 +
@@ -209,7 +267,7 @@ export function ProductsSetupPage() {
       totalWorkerSlots,
       workerHoursPer100,
     };
-  }, [bomRows, processSteps, state.items]);
+  }, [bomRows, processSteps, state.items, makeOrBuy]);
 
   const handleAddBomRow = () => {
     const fallback = availableMaterials[0]?.code || '';
@@ -283,6 +341,7 @@ export function ProductsSetupPage() {
     const finalUnitRate =
       unitRate > 0 ? unitRate : builderSummary.estimatedTotalCost || 0;
     const res = saveFullProductSetup({
+      isNew: !editingCode,
       item: {
         code,
         name,
@@ -296,6 +355,10 @@ export function ProductsSetupPage() {
         warehouse,
         supplier,
         spec,
+        category,
+        description,
+        imageUrl: imageUrl || undefined,
+        status,
       },
       bomLines: makeOrBuy === 'make' ? bomRows : [],
       routingSteps: makeOrBuy === 'make' ? processSteps : [],
@@ -343,13 +406,13 @@ export function ProductsSetupPage() {
         defaultManpowerRole: newOpRole.trim() || 'Operator',
       },
     ];
+    if (!saveOperationsList(updated).ok) return;
     setOpsDraft(updated);
-    saveOperationsList(updated);
     setNewOpName('');
-    setNewOpCode(`OP-${updated.length + 1}`);
+    setNewOpCode(nextOpCode(updated));
   };
 
-  const qtyStep = uom === 'pcs' ? 1 : 0.1;
+  const qtyStep = uom === 'pcs' ? 1 : 'any';
 
   // === VIEW 1: SIMPLE PRODUCT & PROCESS CATALOGUE ===
   if (viewMode === 'list') {
@@ -366,7 +429,7 @@ export function ProductsSetupPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
+            {mayDesign && <button
               type="button"
               onClick={() => {
                 setOpsDraft(state.operations.map((o) => ({ ...o })));
@@ -376,15 +439,16 @@ export function ProductsSetupPage() {
             >
               <Settings2 className="w-4 h-4" />
               <span>Standard Processes</span>
-            </button>
-            <button
+            </button>}
+            <Btn onClick={() => setViewMode('qc')}>Quality check lists</Btn>
+            {mayAddMaterial && <button
               type="button"
               onClick={openNewProductBuilder}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
-              <span>Add Product</span>
-            </button>
+              <span>{mayDesign ? 'Add Product' : 'Add Material'}</span>
+            </button>}
           </div>
         </div>
 
@@ -473,17 +537,18 @@ export function ProductsSetupPage() {
                     return (
                       <tr key={it.code} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4 max-w-[280px]">
-                          <p className="font-semibold text-slate-900 truncate">{it.name}</p>
+                          {it.imageUrl && <img src={it.imageUrl} alt="" className="w-9 h-9 rounded object-cover border border-slate-200 float-left mr-2.5" />}
+                          <p className="font-semibold text-slate-900 truncate">{it.name}{it.status === 'Inactive' ? ' (inactive)' : ''}</p>
                           <p className="text-xs text-slate-500 font-mono mt-0.5">
                             {it.code} · {typeLabel} · {it.uom}
                           </p>
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-700">
                           {it.makeOrBuy === 'buy' ? (
-                            <span className="text-slate-500">Purchased ({it.supplier})</span>
+                            <span className="text-slate-500">Purchased{it.supplier && ` (${it.supplier})`}</span>
                           ) : bom && bom.lines.length > 0 ? (
                             <span>
-                              <strong>{bom.lines.length}</strong> material{bom.lines.length > 1 ? 's' : ''} linked
+                              <strong>{bom.lines.length}</strong> material{bom.lines.length > 1 ? 's' : ''}, {bom.version}
                             </span>
                           ) : (
                             <span className="text-amber-700">No materials added yet</span>
@@ -522,18 +587,21 @@ export function ProductsSetupPage() {
                             {formatQty(it.stockFree, it.uom)} {it.uom} free
                           </p>
                           <p className="text-slate-500">
-                            Cost {formatINR(it.unitRate)}
-                            {it.sellingPrice > 0 ? ` · Sell ${formatINR(it.sellingPrice)}` : ''}
+                            Cost {formatRate(it.unitRate)}
+                            {it.sellingPrice > 0 ? ` · Sell ${formatRate(it.sellingPrice)}` : ''}
                           </p>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <button
+                          {it.makeOrBuy === 'make' && (
+                            <span className="mr-1.5"><Btn onClick={() => { setBomProduct(it.code); setViewMode('bom'); }}>BOM versions</Btn></span>
+                          )}
+                          {(mayDesign || (mayAddMaterial && it.makeOrBuy === 'buy')) && <button
                             type="button"
                             onClick={() => openEditProductBuilder(it)}
                             className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
                           >
                             Edit Setup
-                          </button>
+                          </button>}
                         </td>
                       </tr>
                     );
@@ -543,6 +611,19 @@ export function ProductsSetupPage() {
             </table>
           </div>
         </section>
+      </div>
+    );
+  }
+
+  if (viewMode === 'bom' || viewMode === 'qc') {
+    const product = state.items.find((i) => i.code === bomProduct);
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center gap-3">
+          <Btn onClick={() => setViewMode('list')}><ArrowLeft className="w-3.5 h-3.5" /> Products</Btn>
+          <h2 className="text-xl font-bold text-slate-900">{viewMode === 'bom' ? `${product?.name} BOM` : 'Quality check lists'}</h2>
+        </div>
+        {viewMode === 'bom' ? <BomPanel key={bomProduct} productCode={bomProduct} /> : <QcTemplatePanel />}
       </div>
     );
   }
@@ -823,15 +904,16 @@ export function ProductsSetupPage() {
               </div>
               <div>
                 <label htmlFor="pb-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Product Code (auto if blank)
+                  {editingCode ? 'Product Code' : 'Product Code (auto if blank)'}
                 </label>
                 <input
                   id="pb-code"
                   type="text"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
+                  readOnly={Boolean(editingCode)}
                   placeholder="Auto e.g. SKP-ITM-00010"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono read-only:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
             </div>
@@ -839,17 +921,12 @@ export function ProductsSetupPage() {
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div>
                 <label htmlFor="pb-type" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Category
+                  Item type
                 </label>
                 <select
                   id="pb-type"
                   value={type}
-                  onChange={(e) => {
-                    const nextType = e.target.value as ItemType;
-                    setType(nextType);
-                    if (nextType === 'raw') setMakeOrBuy('buy');
-                    else setMakeOrBuy('make');
-                  }}
+                  onChange={(e) => changeType(e.target.value as ItemType)}
                   className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="finished">Finished Product</option>
@@ -878,7 +955,7 @@ export function ProductsSetupPage() {
                 <select
                   id="pb-mob"
                   value={makeOrBuy}
-                  onChange={(e) => setMakeOrBuy(e.target.value as MakeOrBuy)}
+                  onChange={(e) => changeSource(e.target.value as MakeOrBuy)}
                   className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="make">Made In-House</option>
@@ -910,7 +987,7 @@ export function ProductsSetupPage() {
                   id="pb-cost"
                   type="number"
                   min={0}
-                  step={0.05}
+                  step="any"
                   value={unitRate}
                   onChange={(e) => setUnitRate(Number(e.target.value))}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -924,7 +1001,7 @@ export function ProductsSetupPage() {
                   id="pb-sell"
                   type="number"
                   min={0}
-                  step={0.05}
+                  step="any"
                   value={sellingPrice}
                   onChange={(e) => setSellingPrice(Number(e.target.value))}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -955,6 +1032,60 @@ export function ProductsSetupPage() {
                   onChange={(e) => setWarehouse(e.target.value)}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <label>
+                <span className="block text-xs font-semibold text-slate-700 mb-1">Stock category</span>
+                <select value={category} onChange={(e) => setCategory(e.target.value as InventoryCategory)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                  {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+                </select>
+              </label>
+              <label>
+                <span className="block text-xs font-semibold text-slate-700 mb-1">Status</span>
+                <select value={status} onChange={(e) => setStatus(e.target.value as 'Active' | 'Inactive')} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                  <option>Active</option>
+                  <option>Inactive</option>
+                </select>
+              </label>
+              {makeOrBuy === 'buy' && (
+                <label>
+                  <span className="block text-xs font-semibold text-slate-700 mb-1">Usual supplier</span>
+                  <select id="pb-supplier" value={supplier} onChange={(e) => setSupplier(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                    <option value="">Not decided</option>
+                    {[...new Set([...state.suppliers.map((s) => s.name), supplier])].filter(Boolean).map((n) => <option key={n}>{n}</option>)}
+                  </select>
+                </label>
+              )}
+              <label>
+                <span className="block text-xs font-semibold text-slate-700 mb-1">Specification</span>
+                <input value={spec} onChange={(e) => setSpec(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
+              <label className="sm:col-span-2">
+                <span className="block text-xs font-semibold text-slate-700 mb-1">Description</span>
+                <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </label>
+              <div>
+                <label htmlFor="pb-image" className="block text-xs font-semibold text-slate-700 mb-1">Image (up to 100 KB)</label>
+                <input
+                  id="pb-image"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="w-full text-xs"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    if (file.size > 100 * 1024) addToast('The image is larger than 100 KB.', 'error');
+                    else setImageUrl((await readFile(file)).dataUrl);
+                  }}
+                />
+                {imageUrl && (
+                  <span className="flex items-center gap-2 mt-2">
+                    <img src={imageUrl} alt={name} className="w-12 h-12 rounded object-cover border border-slate-200" />
+                    <Btn onClick={() => setImageUrl('')}>Remove</Btn>
+                  </span>
+                )}
               </div>
             </div>
           </section>
@@ -1031,7 +1162,7 @@ export function ProductsSetupPage() {
                         id="qm-rate"
                         type="number"
                         min={0}
-                        step={0.5}
+                        step="any"
                         value={quickMatRate}
                         onChange={(e) => setQuickMatRate(Number(e.target.value))}
                         className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
@@ -1047,7 +1178,7 @@ export function ProductsSetupPage() {
                         id="qm-stock"
                         type="number"
                         min={0}
-                        step={quickMatUom === 'pcs' ? 1 : 0.1}
+                        step={quickMatUom === 'pcs' ? 1 : 'any'}
                         value={quickMatStock}
                         onChange={(e) => setQuickMatStock(Number(e.target.value))}
                         className="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-mono"
@@ -1097,7 +1228,7 @@ export function ProductsSetupPage() {
                           >
                             {availableMaterials.map((m) => (
                               <option key={m.code} value={m.code}>
-                                {m.code} — {m.name} ({formatINR(m.unitRate)}/{m.uom})
+                                {m.code} — {m.name} ({formatRate(m.unitRate)}/{m.uom})
                               </option>
                             ))}
                           </select>
@@ -1114,7 +1245,7 @@ export function ProductsSetupPage() {
                             id={`bom-qty-${idx}`}
                             type="number"
                             min={0.001}
-                            step={0.001}
+                            step="any"
                             value={row.qtyPer}
                             onChange={(e) => {
                               const val = Number(e.target.value);
@@ -1137,7 +1268,7 @@ export function ProductsSetupPage() {
                             id={`bom-scrap-${idx}`}
                             type="number"
                             min={0}
-                            step={0.5}
+                            step="any"
                             value={row.scrapPct}
                             onChange={(e) => {
                               const val = Number(e.target.value);
@@ -1268,9 +1399,12 @@ export function ProductsSetupPage() {
                             }}
                             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
                           >
+                            {!state.operations.some((o) => o.opCode === step.opCode) && (
+                              <option value={step.opCode}>{step.opCode} — {step.opName}</option>
+                            )}
                             {state.operations.map((o) => (
                               <option key={o.opCode} value={o.opCode}>
-                                {o.opCode} — {o.name}
+                                {o.opCode} — {o.opCode === step.opCode ? step.opName : o.name}
                               </option>
                             ))}
                           </select>
@@ -1294,14 +1428,17 @@ export function ProductsSetupPage() {
                             }}
                             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono"
                           >
+                            {!state.machines.some((m) => m.id === step.workCentre) && !(step.workCentre in FIXED_WORK_CENTRES) && (
+                              <option value={step.workCentre}>{step.workCentre}</option>
+                            )}
                             {state.machines.map((m) => (
                               <option key={m.id} value={m.id}>
                                 {m.id} — {m.name}
                               </option>
                             ))}
-                            <option value="QC-LAB-01">QC-LAB-01 — Quality Inspection Lab</option>
-                            <option value="FG-BAY-01">FG-BAY-01 — Packing & Dispatch Bay 1</option>
-                            <option value="FG-BAY-02">FG-BAY-02 — Packing & Dispatch Bay 2</option>
+                            {Object.entries(FIXED_WORK_CENTRES).map(([id, label]) => (
+                              <option key={id} value={id}>{id} — {label}</option>
+                            ))}
                           </select>
                         </div>
                       </div>
@@ -1318,7 +1455,7 @@ export function ProductsSetupPage() {
                             id={`ps-cyc-${idx}`}
                             type="number"
                             min={0}
-                            step={0.5}
+                            step="any"
                             value={step.cycleTimePerPcSec}
                             onChange={(e) => {
                               const val = Number(e.target.value);
@@ -1343,7 +1480,7 @@ export function ProductsSetupPage() {
                             id={`ps-set-${idx}`}
                             type="number"
                             min={0}
-                            step={1}
+                            step="any"
                             value={step.setupTimeMin}
                             onChange={(e) => {
                               const val = Number(e.target.value);
@@ -1410,7 +1547,7 @@ export function ProductsSetupPage() {
                             id={`ps-rate-${idx}`}
                             type="number"
                             min={0}
-                            step={10}
+                            step="any"
                             value={step.labourRatePerHr || 180}
                             onChange={(e) => {
                               const val = Number(e.target.value);
@@ -1424,6 +1561,19 @@ export function ProductsSetupPage() {
                           />
                         </div>
                       </div>
+                      {idx > 0 && (
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(step.parallelWithPrev)}
+                            onChange={(e) => {
+                              const val = e.target.checked;
+                              setProcessSteps((prev) => prev.map((s, i) => (i === idx ? { ...s, parallelWithPrev: val } : s)));
+                            }}
+                          />
+                          Plan at the same time as the step before
+                        </label>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1437,11 +1587,13 @@ export function ProductsSetupPage() {
           <div>
             <h3 className="text-base font-bold text-slate-900">Live Setup Summary</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Automatically calculated from your materials, process times, and manpower.
+              {makeOrBuy === 'make'
+                ? 'Automatically calculated from your materials, process times, and manpower.'
+                : 'A purchased item needs no materials or processes. Its standard cost is the rate you enter.'}
             </p>
           </div>
 
-          <div className="space-y-3 pt-2 border-t border-slate-100 text-xs sm:text-sm">
+          {makeOrBuy === 'make' && <div className="space-y-3 pt-2 border-t border-slate-100 text-xs sm:text-sm">
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-2 text-slate-600">
                 <Layers className="w-4 h-4 text-slate-400" />
@@ -1483,9 +1635,9 @@ export function ProductsSetupPage() {
                 {builderSummary.workerHoursPer100} worker-hrs
               </strong>
             </div>
-          </div>
+          </div>}
 
-          <div className="space-y-2 pt-3 border-t border-slate-200 text-xs">
+          {makeOrBuy === 'make' && <div className="space-y-2 pt-3 border-t border-slate-200 text-xs">
             <div className="flex justify-between font-mono tabular-nums">
               <span className="text-slate-600">Material Cost / {uom}:</span>
               <span>₹{builderSummary.materialCostPerUnit}</span>
@@ -1499,7 +1651,7 @@ export function ProductsSetupPage() {
               <span>₹{builderSummary.estimatedTotalCost}</span>
             </div>
 
-            {makeOrBuy === 'make' && builderSummary.estimatedTotalCost > 0 && (
+            {builderSummary.estimatedTotalCost > 0 && (
               <button
                 type="button"
                 onClick={() => setUnitRate(builderSummary.estimatedTotalCost)}
@@ -1508,7 +1660,7 @@ export function ProductsSetupPage() {
                 Use ₹{builderSummary.estimatedTotalCost} as Standard Cost
               </button>
             )}
-          </div>
+          </div>}
 
           <button
             type="submit"

@@ -4,12 +4,13 @@ import {
   ErpPersistentState,
   InventoryTxnType,
   OrderBomSnapshotLine,
-  OrderStatus,
+  RoutingStep,
   Uom,
 } from '../types/erp';
-import { getLatestBomForItem, roundByUom } from './lotEngine';
+import { getBomsInForce, getLatestBomForItem, roundByUom } from './lotEngine';
 import { round2 } from './costingEngine';
-import { TODAY_ISO } from '../data/initialErpData';
+import { roundRequirement } from './orderProgress';
+import { TODAY_ISO } from './today';
 
 export function nowTimestampLabel(): string {
   const now = new Date();
@@ -17,6 +18,9 @@ export function nowTimestampLabel(): string {
   const mm = String(now.getMinutes()).padStart(2, '0');
   return `${TODAY_ISO} ${hh}:${mm}`;
 }
+
+/** Browser storage is limited, so the oldest audit rows drop off after this many. */
+const MAX_AUDIT_ROWS = 5000;
 
 export function appendAudit(
   state: ErpPersistentState,
@@ -39,74 +43,48 @@ export function appendAudit(
     details,
   };
   return {
-    auditLogs: [entry, ...(state.auditLogs || []).slice(0, 299)],
+    auditLogs: [entry, ...(state.auditLogs || []).slice(0, MAX_AUDIT_ROWS - 1)],
     nextAuditSeq,
   };
 }
 
+/** BOM and routing copy for one or more products, taken when the order is created or re-planned. */
 export function buildOrderBomSnapshot(
-  productCode: string,
-  orderQty: number,
+  lines: Array<{ productCode: string; qty: number; bomCode?: string }>,
   state: ErpPersistentState
 ): {
   bomVersionSnapshot: string;
   bomSnapshot: OrderBomSnapshotLine[];
-  estimatedMaterialCost: number;
-  estimatedLabourCost: number;
-  estimatedMachineCost: number;
-  estimatedOverheadCost: number;
+  routingSnapshot: RoutingStep[];
 } {
-  const bom = getLatestBomForItem(productCode, state.boms, TODAY_ISO);
   const bomSnapshot: OrderBomSnapshotLine[] = [];
-  let estimatedMaterialCost = 0;
-
-  if (bom) {
-    for (const line of bom.lines) {
+  const routingSnapshot: RoutingStep[] = [];
+  const versions: string[] = [];
+  for (const { productCode, qty, bomCode } of lines) {
+    const bom =
+      getBomsInForce(productCode, state.boms).find((b) => b.bomCode === bomCode) || getLatestBomForItem(productCode, state.boms, TODAY_ISO);
+    versions.push(bom ? `${bom.bomCode} (${bom.version})` : `No approved BOM for ${productCode}`);
+    for (const line of bom?.lines || []) {
       const child = state.items.find((i) => i.code === line.childItemCode);
       if (!child) continue;
-      const totalRequiredQty = roundByUom(
-        orderQty * line.qtyPer * (1 + (line.scrapPct || 0) / 100),
-        child.uom
-      );
-      const unitCostSnapshot = child.avgCost || child.unitRate || 0;
-      estimatedMaterialCost += totalRequiredQty * unitCostSnapshot;
+      const net = roundRequirement(qty * line.qtyPer, child.uom, line.rounding);
+      const waste = roundRequirement((net * (line.scrapPct || 0)) / 100, child.uom, line.rounding);
       bomSnapshot.push({
+        parentCode: productCode,
         childItemCode: child.code,
         itemName: child.name,
         uom: child.uom,
         qtyPer: line.qtyPer,
         scrapPct: line.scrapPct || 0,
-        totalRequiredQty,
-        unitCostSnapshot,
+        recoverablePct: line.recoverablePct || 0,
+        rounding: line.rounding,
+        totalRequiredQty: roundByUom(net + waste, child.uom),
+        unitCostSnapshot: child.avgCost || child.unitRate || 0,
       });
     }
+    for (const step of state.routings[productCode] || []) routingSnapshot.push({ ...step, productCode });
   }
-
-  const routing = state.routings[productCode] || [];
-  let estimatedLabourCost = 0;
-  let estimatedMachineCost = 0;
-
-  for (const step of routing) {
-    const runHours =
-      (orderQty * (step.cycleTimePerPcSec || 0)) / 3600 + (step.setupTimeMin || 0) / 60;
-    const workers = Math.max(1, step.manpowerCount || 1);
-    const labourRate = step.labourRatePerHr || 180;
-    const machine = state.machines.find((m) => m.id === step.workCentre);
-    const machineRate = machine ? machine.hourlyCost : 420;
-    estimatedLabourCost += runHours * workers * labourRate;
-    estimatedMachineCost += runHours * machineRate;
-  }
-
-  const estimatedOverheadCost = round2((estimatedLabourCost + estimatedMachineCost) * 0.2);
-
-  return {
-    bomVersionSnapshot: bom ? `${bom.bomCode} (${bom.version})` : 'No BOM',
-    bomSnapshot,
-    estimatedMaterialCost: round2(estimatedMaterialCost),
-    estimatedLabourCost: round2(estimatedLabourCost),
-    estimatedMachineCost: round2(estimatedMachineCost),
-    estimatedOverheadCost,
-  };
+  return { bomVersionSnapshot: versions.join(' + '), bomSnapshot, routingSnapshot };
 }
 
 export function applyInventoryTxn(
@@ -125,6 +103,7 @@ export function applyInventoryTxn(
     performedBy: string;
     remarks: string;
     allowNegative?: boolean;
+    reversalOf?: string;
   }
 ): { ok: true; nextState: ErpPersistentState; txnId: string } | { ok: false; error: string } {
   const item = state.items.find((i) => i.code === params.itemCode);
@@ -143,15 +122,17 @@ export function applyInventoryTxn(
     };
   }
 
-  const nextReserve =
-    params.reserveDelta !== undefined
-      ? Math.max(0, roundByUom((item.reservedStock || 0) + params.reserveDelta, item.uom))
-      : item.reservedStock || 0;
+  const beforeReserve = item.reservedStock || 0;
+  const nextReserve = Math.max(0, roundByUom(beforeReserve + (params.reserveDelta || 0), item.uom));
 
-  if (nextReserve > Math.max(0, afterQty) && params.reserveDelta && params.reserveDelta > 0) {
+  // Physical stock may never drop below what is promised to orders. A mismatch that already
+  // existed does not block a transaction that leaves it no worse.
+  const freeAfter = afterQty - nextReserve;
+  if (freeAfter < -0.0005 && freeAfter < beforeQty - beforeReserve - 0.0005) {
+    const free = roundByUom(Math.max(0, beforeQty - beforeReserve), item.uom);
     return {
       ok: false,
-      error: `Cannot reserve more than available stock (${afterQty} ${item.uom}) for ${item.code}.`,
+      error: `Not enough free stock of ${item.code} (${item.name}): ${beforeQty} ${item.uom} in store, ${beforeReserve} reserved for orders, ${free} free.`,
     };
   }
 
@@ -188,6 +169,8 @@ export function applyInventoryTxn(
     itemCode: item.code,
     uom: item.uom,
     qtyChange: qtyDelta,
+    reserveChange: roundByUom(nextReserve - beforeReserve, item.uom),
+    reversalOf: params.reversalOf,
     beforeQty,
     afterQty: Math.max(0, afterQty),
     unitCost: effectiveUnitCost,
@@ -221,8 +204,16 @@ export function canDeleteInventoryItem(itemCode: string, state: ErpPersistentSta
   const hasIssue = state.materialIssues.some((m) => m.itemCode === itemCode);
   const hasLot = state.jobLots.some((l) => l.itemCode === itemCode);
   const inOrder = (state.customerOrders || []).some(
-    (o) => o.productCode === itemCode || o.bomSnapshot.some((b) => b.childItemCode === itemCode)
+    (o) =>
+      o.productCode === itemCode ||
+      (o.lineItems || []).some((l) => l.productCode === itemCode) || o.bomSnapshot.some((b) => b.childItemCode === itemCode)
   );
+  const inBom = state.boms.some(
+    (b) => b.parentItemCode === itemCode || b.lines.some((l) => l.childItemCode === itemCode)
+  );
+  if (inBom) {
+    return { ok: false, reason: `Cannot delete ${itemCode}: it is used in a BOM.` };
+  }
   if (hasTxn || hasIssue || hasLot || inOrder) {
     return {
       ok: false,
@@ -233,30 +224,24 @@ export function canDeleteInventoryItem(itemCode: string, state: ErpPersistentSta
 }
 
 export function canDeleteCustomerOrder(order: CustomerOrder, state: ErpPersistentState): { ok: boolean; reason?: string } {
-  const lockedStatuses: OrderStatus[] = [
-    'Production In Progress',
-    'Quality Inspection',
-    'Rework Required',
-    'Production Completed',
-    'Packaging',
-    'Ready for Dispatch',
-    'Dispatched',
-    'Delivered',
-    'Closed',
-  ];
-  if (lockedStatuses.includes(order.status)) {
+  const id = order.orderId;
+  const est = (state.orderEstimates || []).find((e) => e.orderId === id);
+  const hasHistory =
+    order.linkedWoNumbers.length > 0 ||
+    order.payments.length > 0 ||
+    (est?.approvedPlans?.length || 0) > 0 ||
+    [
+      state.inventoryTransactions,
+      state.workOrders,
+      state.orderExpenses,
+      state.dispatchRecords,
+      state.purchaseOrders,
+      state.purchaseRequisitions,
+    ].some((rows) => (rows || []).some((r: { orderId?: string }) => r.orderId === id));
+  if (hasHistory) {
     return {
       ok: false,
-      reason: `Cannot delete ${order.orderId} in "${order.status}" status. Cancel or reverse transactions instead.`,
-    };
-  }
-  const hasLinkedWo = order.linkedWoNumbers.length > 0;
-  const hasExp = (state.orderExpenses || []).some((e) => e.orderId === order.orderId);
-  const hasDispatch = (state.dispatchRecords || []).some((d) => d.orderId === order.orderId);
-  if (hasLinkedWo || hasExp || hasDispatch) {
-    return {
-      ok: false,
-      reason: `Cannot delete ${order.orderId}: it has linked production or financial history.`,
+      reason: `Cannot delete ${id}: it has approvals, payments, stock or production history. Cancel the order instead.`,
     };
   }
   return { ok: true };

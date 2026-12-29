@@ -766,7 +766,7 @@ export function createMotorDemoCollections(): {
       paymentTerms: '25% Advance, Net 30',
       priority: 'Normal',
       specialInstructions: 'Batch-wise bearing certificates required.',
-      status: 'Material Procurement',
+      status: 'Under Estimation',
       bomVersionSnapshot: 'MTR-BOM-001-V1 (V1.0)',
       bomSnapshot: [
         { childItemCode: 'MTR-RM-ALH', itemName: 'Aluminium Housing Casting', uom: 'pcs', qtyPer: 1, scrapPct: 0, totalRequiredQty: 60, unitCostSnapshot: 320 },

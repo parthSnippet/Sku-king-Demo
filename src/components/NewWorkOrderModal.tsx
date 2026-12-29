@@ -74,7 +74,7 @@ export function NewWorkOrderModal() {
       const uom = child?.uom || 'pcs';
       const grossFactor = 1 + (line.scrapPct || 0) / 100;
       const needed = roundByUom((requiredQty || 0) * line.qtyPer * grossFactor, uom);
-      const available = child ? child.stockFree : 0;
+      const available = child ? Math.max(0, roundByUom(child.stockFree - (child.reservedStock || 0), uom)) : 0;
       const shortage = Math.max(0, roundByUom(needed - available, uom));
       return {
         code: line.childItemCode,
@@ -96,11 +96,11 @@ export function NewWorkOrderModal() {
 
   if (!isNewOrderModalOpen || !selectedItem) return null;
 
-  const qtyStep = selectedItem.uom === 'pcs' ? 1 : 0.1;
+  const qtyStep = selectedItem.uom === 'pcs' ? 1 : 'any';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    createWorkOrder({
+    const res = createWorkOrder({
       customer,
       soRef,
       productCode: selectedItem.code,
@@ -110,6 +110,7 @@ export function NewWorkOrderModal() {
       priority,
       supervisor,
     });
+    if (res.ok) setIsNewOrderModalOpen(false);
   };
 
   return (
@@ -205,7 +206,7 @@ export function NewWorkOrderModal() {
               <input
                 id="nwo-qty"
                 type="number"
-                min={qtyStep}
+                min={selectedItem.uom === 'pcs' ? 1 : 0.001}
                 step={qtyStep}
                 value={requiredQty}
                 onChange={(e) => setRequiredQty(Number(e.target.value))}

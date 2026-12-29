@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { LoginScreen } from './components/LoginScreen';
 import { MoveQuantityModal } from './components/MoveQuantityModal';
@@ -6,6 +7,7 @@ import { NewWorkOrderModal } from './components/NewWorkOrderModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErpProvider, useErp } from './context/ErpContext';
 import { AccessControlPage } from './pages/AccessControlPage';
+import { CostEstimationPage } from './pages/CostEstimationPage';
 import { CustomerOrdersPage } from './pages/CustomerOrdersPage';
 import { MachinesCostingPage } from './pages/MachinesCostingPage';
 import { MaterialsWastagePage } from './pages/MaterialsWastagePage';
@@ -36,18 +38,23 @@ function ErpWorkspace() {
 
   return (
     <Layout>
-      {effectiveTab === 'dashboard' && <ProductionDashboard />}
-      {effectiveTab === 'orders' && <CustomerOrdersPage />}
-      {effectiveTab === 'mes' && <MesPipelinePage />}
-      {effectiveTab === 'products' && <ProductsSetupPage />}
-      {effectiveTab === 'materials' && <MaterialsWastagePage />}
-      {effectiveTab === 'procurement' && <ProcurementPage />}
-      {effectiveTab === 'workforce' && <WorkforcePage />}
-      {effectiveTab === 'machines-costing' && <MachinesCostingPage />}
-      {effectiveTab === 'reports' && <ReportsPage />}
-      {effectiveTab === 'access' && <AccessControlPage />}
-      {canCreateWorkOrder && <NewWorkOrderModal />}
-      <MoveQuantityModal />
+      <ErrorBoundary key={effectiveTab}>
+        {effectiveTab === 'dashboard' && <ProductionDashboard />}
+        {effectiveTab === 'orders' && <CustomerOrdersPage />}
+        {effectiveTab === 'estimation' && <CostEstimationPage />}
+        {effectiveTab === 'mes' && <MesPipelinePage />}
+        {effectiveTab === 'products' && <ProductsSetupPage />}
+        {effectiveTab === 'materials' && <MaterialsWastagePage />}
+        {effectiveTab === 'procurement' && <ProcurementPage />}
+        {effectiveTab === 'workforce' && <WorkforcePage />}
+        {effectiveTab === 'machines-costing' && <MachinesCostingPage />}
+        {effectiveTab === 'reports' && <ReportsPage />}
+        {effectiveTab === 'access' && <AccessControlPage />}
+      </ErrorBoundary>
+      <ErrorBoundary>
+        {canCreateWorkOrder && <NewWorkOrderModal />}
+        <MoveQuantityModal />
+      </ErrorBoundary>
     </Layout>
   );
 }
@@ -78,8 +85,10 @@ function AuthGate() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AuthGate />
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AuthGate />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
