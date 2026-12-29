@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { AuthUser, UserRole } from '../types/erp';
 import { STORAGE_FULL } from '../utils/storage';
+import { toIsoDate } from '../utils/today';
 
 const USERS_STORAGE_KEY = 'skp_auth_users_v1';
 const SESSION_STORAGE_KEY = 'skp_auth_session_v1';
@@ -255,7 +256,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         shift: 'All Shifts',
         salt,
         passwordHash,
-        createdAt: new Date().toISOString().slice(0, 10),
+        createdAt: toIsoDate(new Date()),
         isPrimaryAdmin: true,
       };
 
@@ -356,7 +357,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         shift: input.shift || 'Shift A (06:00 - 14:00)',
         salt,
         passwordHash,
-        createdAt: new Date().toISOString().slice(0, 10),
+        createdAt: toIsoDate(new Date()),
         isPrimaryAdmin: false,
       };
 
